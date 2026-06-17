@@ -31,7 +31,9 @@ def main():
     args = ap.parse_args()
     os.makedirs(RUNS, exist_ok=True)
 
-    raw = DummyVecEnv([lambda: Foot1v1Env(opp_mode="static", seed=0)])
+    # randomize_stats=True : le cerveau apprend à jouer avec n'importe quel "corps"
+    # (vitesse/frappe/agilité variables) → équitable pour un duel à stats réelles.
+    raw = DummyVecEnv([lambda: Foot1v1Env(opp_mode="static", seed=0, randomize_stats=True)])
     env = VecMonitor(raw)
     set_opp = lambda mode, pol=None: raw.envs[0].set_opponent(mode, pol)
 

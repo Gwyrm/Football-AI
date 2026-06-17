@@ -9,3 +9,5 @@ runs/*.mp4
 runs/*.png
 runs/*.csv
 runs/*.log
+runs/*.wav
+runs/voice/
