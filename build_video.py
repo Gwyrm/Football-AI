@@ -20,6 +20,7 @@ import pygame
 from stable_baselines3 import PPO
 
 import env as E
+import music
 import render as R
 
 RUNS = os.path.join(os.path.dirname(__file__), "runs")
@@ -31,6 +32,22 @@ NM = ("MBAPPE", "MANE")
 def wav_sec(name):
     with wave.open(os.path.join(VOICE, name + ".wav")) as w:
         return w.getnframes() / w.getframerate()
+
+
+def draw_title(surf, fonts):
+    """Gros titre centré, empilé : FRANCE / VS / SÉNÉGAL (intro)."""
+    lines = [fonts["title"].render("FRANCE", True, R.FRANCE_C),
+             fonts["title_vs"].render("VS", True, (255, 255, 255)),
+             fonts["title"].render("SÉNÉGAL", True, R.SENEGAL_C)]
+    gap = 12
+    maxw = max(s.get_width() for s in lines)
+    totalh = sum(s.get_height() for s in lines) + gap * 2
+    box = pygame.Surface((maxw + 90, totalh + 50), pygame.SRCALPHA); box.fill((9, 20, 14, 205))
+    by = int(0.30 * H)
+    surf.blit(box, (W // 2 - (maxw + 90) // 2, by))
+    y = by + 25
+    for s in lines:
+        surf.blit(s, (W // 2 - s.get_width() // 2, y)); y += s.get_height() + gap
 
 
 class Stream:
@@ -86,7 +103,9 @@ def main():
              "name": pygame.font.SysFont("Arial", 48, bold=True),
              "big": pygame.font.SysFont("Arial", 150, bold=True),
              "stat": pygame.font.SysFont("Arial", 50, bold=True),
-             "huge": pygame.font.SysFont("Arial", 150, bold=True)}
+             "huge": pygame.font.SysFont("Arial", 150, bold=True),
+             "title": pygame.font.SysFont("Arial", 120, bold=True),
+             "title_vs": pygame.font.SysFont("Arial", 66, bold=True)}
 
     # --- trouver des épisodes où la FRANCE marque (pour intro + montage duel) ---
     scout = E.Foot1v1Env(opp_mode="self", seed=7)
@@ -165,7 +184,10 @@ def main():
         while not done:
             a, _ = model.predict(obs, deterministic=True)
             obs, _, term, trunc, _ = ienv.step(a)
-            R.draw(surf, ienv.state(), None, fonts, "", NM); save(); intro_frames += 1
+            R.draw(surf, ienv.state(), None, fonts, "", NM)
+            if intro_frames < int(2.2 * FPS):
+                draw_title(surf, fonts)
+            save(); intro_frames += 1
             done = term or trunc
         for f in range(int(1.7 * FPS)):
             R.draw(surf, ienv.state(), [1, 0], fonts, "", NM)
@@ -209,9 +231,30 @@ def main():
                 with wave.open(s, "rb") as r:
                     w.writeframes(r.readframes(r.getnframes()))
 
+        # ---- musique de fond originale mixée sous la voix ----
+        with wave.open(voice_all, "rb") as r:
+            vp = r.getparams(); raw = r.readframes(r.getnframes())
+        voice = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        sr = vp.framerate
+        bed = music.make_music(len(voice) / sr, sr)
+        m = min(len(voice), len(bed))
+        v, b = voice[:m], bed[:m]
+        # ducking : musique forte quand pas de voix (intro), atténuée sous la parole
+        k = max(1, int(sr * 0.05))
+        env = np.convolve(np.abs(v), np.ones(k) / k, mode="same")
+        env = env / (env.max() + 1e-6)
+        gain = 0.12 - 0.085 * np.clip(env * 3.0, 0, 1)      # ~0.12 (silence) → ~0.035 (voix)
+        gk = max(1, int(sr * 0.12))
+        gain = np.convolve(gain, np.ones(gk) / gk, mode="same")
+        mix = np.clip(v + b * gain, -1, 1)
+        audio = os.path.join(RUNS, "audio_mix.wav")
+        with wave.open(audio, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
+            w.writeframes((mix * 32767).astype("<i2").tobytes())
+
         out = os.path.join(RUNS, "final.mp4")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS),
-                        "-i", os.path.join(tmp, "%05d.png"), "-i", voice_all,
+                        "-i", os.path.join(tmp, "%05d.png"), "-i", audio,
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
                         "-shortest", out], check=True)
         print(f"Saved {out}  ({n[0]} frames ≈ {n[0]/FPS:.0f}s)")
