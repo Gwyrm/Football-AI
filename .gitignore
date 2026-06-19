@@ -3,11 +3,6 @@ __pycache__/
 .DS_Store
 .venv/
 venv/
-# modèles et vidéos (régénérables par train.py / render.py)
-runs/*.zip
-runs/*.mp4
-runs/*.png
-runs/*.csv
-runs/*.log
-runs/*.wav
-runs/voice/
+# modèles, audio et vidéos (régénérables) — un runs/ par épisode
+runs/
+**/runs/
