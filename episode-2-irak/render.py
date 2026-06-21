@@ -209,6 +209,37 @@ def draw_lower_third(surf, fonts, text, accent=GOLD):
     pygame.draw.line(surf, (*accent, 255), (bx + 24, by + bh - 3), (bx + bw - 24, by + bh - 3), 3)
 
 
+def draw_subtitle(surf, fonts, text, accent=GOLD):
+    """Sous-titre burné (jusqu'à 2 lignes) ancré en bas, au-dessus du safe-area TikTok."""
+    if not text:
+        return
+    font = fonts["cap"]
+    maxw = W_PX - 200
+    lines, cur = [], ""
+    for w in text.split():
+        cand = (cur + " " + w).strip()
+        if not cur or font.size(cand)[0] <= maxw:
+            cur = cand
+        else:
+            lines.append(cur); cur = w
+    if cur:
+        lines.append(cur)
+    lines = lines[:2]
+    rends = [font.render(l, True, LINE) for l in lines]
+    bw = max(r.get_width() for r in rends) + 80
+    lh = rends[0].get_height() + 4
+    bh = lh * len(rends) + 26
+    bx, by = W_PX // 2 - bw // 2, H_PX - 150 - bh
+    bar = pygame.Surface((bw, bh), pygame.SRCALPHA)
+    _round_rect(bar, (0, 0, bw, bh), (*PANEL, 238), radius=14)
+    pygame.draw.rect(bar, accent, (0, 0, 12, bh),
+                     border_top_left_radius=14, border_bottom_left_radius=14)
+    surf.blit(bar, (bx, by))
+    y = by + 13
+    for r in rends:
+        surf.blit(r, (W_PX // 2 - r.get_width() // 2, y)); y += lh
+
+
 # ---------------------------------------------------------------- le terrain + tout
 def draw(surf, st, score, fonts, caption="", names=("", ""), flash=None, banner=None,
          ghosts=None, clock=None, accent=GOLD):
@@ -253,7 +284,7 @@ def draw(surf, st, score, fonts, caption="", names=("", ""), flash=None, banner=
         fl = pygame.Surface((W_PX, H_PX), pygame.SRCALPHA); fl.fill(flash); surf.blit(fl, (0, 0))
     if banner:
         draw_banner(surf, fonts, *banner)
-    draw_lower_third(surf, fonts, caption, accent)
+    draw_subtitle(surf, fonts, caption, accent)
 
 
 def draw_banner(surf, fonts, txt, col):

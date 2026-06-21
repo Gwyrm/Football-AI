@@ -41,6 +41,30 @@ NAMES = ("MBAPPÉ", "AL HAMADI")
 # chiffres RÉELS (analyze.py --episodes 300) — l'Irak n'a jamais marqué
 IRAK_GOALS, POSS_IRAK, POSS_FRA, PRED_FRA = 0, 69, 31, 80
 
+# sous-titres burnés synchronisés à la voix (résumés courts, <=2 lignes)
+CAPTIONS = {
+    "ia1":   ["Une IA qui calcule", "Verdict : la France gagne à 80%"],
+    "ia2":   ["L'autre IA joue vraiment", "Avec les vraies notes du jeu",
+              "Mbappé est une fusée"],
+    "match": ["Le match commence", "Mbappé fonce, personne ne suit", "Encore lui",
+              "Maignan reste infranchissable", "L'Irak a le ballon mais ne marque pas"],
+    "twist": ["69% du ballon pour l'Irak", "Et zéro but",
+              "Avoir le ballon ne suffit pas"],
+}
+
+
+def cur_sub(phrases, start, span, now):
+    """Phrase active, durée allouée proportionnelle au nombre de mots."""
+    weights = [max(1, len(p.split())) for p in phrases]
+    tw = sum(weights)
+    frac = (now - start) / max(1, span)
+    acc = 0.0
+    for p, w in zip(phrases, weights):
+        acc += w / tw
+        if frac < acc:
+            return p
+    return phrases[-1]
+
 MB, AH = E.ATTACKERS["Mbappé"], E.ATTACKERS["Al Hamadi"]
 MA, HA = E.KEEPERS["Maignan"], E.KEEPERS["Hassan"]
 
@@ -188,9 +212,9 @@ def main():
                        ghosts=stream.ghosts(), clock=clock_str(n[0]), accent=accent)
                 save()
 
-        def card_fill(stream, target, card_fn, score=None, fill_frac=0.55):
+        def card_fill(stream, target, card_fn, score=None, fill_frac=0.55, phrases=None):
             """card_fn(prog) reçoit l'avancement 0->1 (terminé à fill_frac du beat).
-            score = liste figée pour le scorebug, ou None (pas de scorebug)."""
+            score = liste figée pour le scorebug ; phrases = sous-titres synchronisés."""
             start = n[0]
             span = max(1, target - start)
             while n[0] < target:
@@ -199,58 +223,61 @@ def main():
                 R.draw(surf, st, score, fonts, "", NAMES, ghosts=stream.ghosts(),
                        clock=clock_str(n[0]) if score is not None else None)
                 card_fn(prog)
+                if phrases:                                    # sous-titre par-dessus la carte
+                    R.draw_subtitle(surf, fonts, cur_sub(phrases, start, span, n[0]))
                 save()
 
-        def goal_celebration(stream, last_st, target, fill_col, cap):
+        def goal_celebration(stream, last_st, target, fill_col, capf):
             for st in list(stream.state_hist)[-7:]:           # mini-replay ralenti (2x)
                 for _ in range(2):
                     if n[0] >= target:
                         return
-                    R.draw(surf, st, stream.score, fonts, "RALENTI", NAMES, ghosts=[],
+                    R.draw(surf, st, stream.score, fonts, capf(), NAMES, ghosts=[],
                            clock=clock_str(n[0]))
                     save()
             f = 0
             while n[0] < target and f < int(0.7 * FPS):
-                R.draw(surf, last_st, stream.score, fonts, cap, NAMES,
+                R.draw(surf, last_st, stream.score, fonts, capf(), NAMES,
                        flash=(255, 255, 255, 150 - f * 24) if f < 7 else None,
                        banner=("BUT", fill_col), clock=clock_str(n[0]))
                 save(shake=13 if f < 7 else 0); f += 1
 
-        def save_celebration(stream, last_st, side, target):
+        def save_celebration(stream, last_st, side, target, capf):
             gkc = R.to_screen(*last_st[f"gk{side}"]); bc = R.to_screen(*last_st["ball"])
             pr = int(E.PR / E.W * R.FIELD_W) + 14
             fill_col = R.FRANCE_FILL if side == 0 else R.IRAQ_FILL
             f, dur = 0, int(0.65 * FPS)
             while n[0] < target and f < dur:
-                R.draw(surf, last_st, stream.score, fonts, "MAIGNAN INFRANCHISSABLE", NAMES,
+                R.draw(surf, last_st, stream.score, fonts, capf(), NAMES,
                        banner=("ARRÊT", R.GOLD), flash=(*R.GOLD, 90) if f < 4 else None,
                        clock=clock_str(n[0]))
                 R.draw_keeper_dive(surf, gkc, bc, int(pr * 0.8), fill_col, R.GOLD, f / dur)
                 save(); f += 1
 
-        def run_montage(seeds, target):
+        def run_montage(seeds, target, phrases):
+            mstart, mspan = n[0], max(1, target - n[0])
+            capf = lambda: cur_sub(phrases, mstart, mspan, n[0])
             si = 0
             while n[0] < target and si < len(seeds):
                 kind, s = seeds[si]; si += 1
                 stream = Stream(env, models, seeds=[s]); stream.score = list(montage_score)
-                cap = "MBAPPÉ SURVOLE" if kind == "FRA" else "MAIGNAN INFRANCHISSABLE"
                 ended = False
                 while not ended and n[0] < target:
                     st, info = stream.step()
-                    R.draw(surf, st, stream.score, fonts, cap, NAMES, ghosts=stream.ghosts(),
+                    R.draw(surf, st, stream.score, fonts, capf(), NAMES, ghosts=stream.ghosts(),
                            clock=clock_str(n[0]))
                     save()
                     if "goal" in info:
                         montage_score[:] = stream.score
-                        goal_celebration(stream, st, target, R.FRANCE_FILL, "MBAPPÉ SURVOLE"); ended = True
+                        goal_celebration(stream, st, target, R.FRANCE_FILL, capf); ended = True
                     elif "save" in info and kind == "MA":
-                        save_celebration(stream, st, info["save"], target); ended = True
+                        save_celebration(stream, st, info["save"], target, capf); ended = True
                     ended = ended or stream.done
                 acc(stream)
             tail = Stream(env, models, seed0=950); tail.score = list(montage_score)
             while n[0] < target:
                 st, _ = tail.step()
-                R.draw(surf, st, tail.score, fonts, "MBAPPÉ SURVOLE", NAMES,
+                R.draw(surf, st, tail.score, fonts, capf(), NAMES,
                        ghosts=tail.ghosts(), clock=clock_str(n[0]))
                 save()
             acc(tail)
@@ -283,18 +310,20 @@ def main():
         amb = Stream(env, models, seed0=400); amb.score = list(montage_score)
         while n[0] < hook_t:                                # courte suite de jeu (plus de gros bloc mou)
             st, _ = amb.step()
-            R.draw(surf, st, amb.score, fonts, "FRANCE · INVAINCUE", NAMES,
+            R.draw(surf, st, amb.score, fonts, "Deux IA le confirment", NAMES,
                    ghosts=amb.ghosts(), clock=clock_str(n[0]))
             save()
 
         # ---- 2) IA Nº1 : la calculatrice (barre qui se remplit 0 -> 80%) ----
         s1 = Stream(env, models, seed0=500); s1.score = list(montage_score)
-        card_fill(s1, n[0] + seg("ia1"), lambda p: R.draw_pred_card(surf, fonts, PRED_FRA, prog=p))
+        card_fill(s1, n[0] + seg("ia1"), lambda p: R.draw_pred_card(surf, fonts, PRED_FRA, prog=p),
+                  phrases=CAPTIONS["ia1"])
         acc(s1)
 
         # ---- 3) IA Nº2 : la joueuse (révélation des notes en cascade) ----
         s2 = Stream(env, models, seed0=600); s2.score = list(montage_score)
-        card_fill(s2, n[0] + seg("ia2"), lambda p: R.draw_lineup_card(surf, fonts, reveal=p), fill_frac=0.5)
+        card_fill(s2, n[0] + seg("ia2"), lambda p: R.draw_lineup_card(surf, fonts, reveal=p),
+                  fill_frac=0.5, phrases=CAPTIONS["ia2"])
         acc(s2)
 
         # ---- 4) MATCH : highlights (buts + arrêts) ----
@@ -306,7 +335,7 @@ def main():
             if fi % 2 == 0 and gk_seeds:
                 duel.append(gk_seeds.pop(0))
         duel += gk_seeds
-        run_montage(duel, n[0] + seg("match"))
+        run_montage(duel, n[0] + seg("match"), CAPTIONS["match"])
 
         # ---- 5) TWIST : barre possession 0->69% qui gonfle, le ZÉRO reste fixe ----
         s3 = Stream(env, models, seed0=700); s3.score = list(montage_score)
@@ -317,6 +346,7 @@ def main():
             prog = min(1.0, (n[0] - t_start) / (t_span * 0.6))
             R.draw(surf, st, frozen, fonts, "", NAMES, ghosts=s3.ghosts(), clock=clock_str(n[0]))
             R.draw_data_card(surf, fonts, IRAK_GOALS, POSS_IRAK, PRED_FRA, prog=prog)
+            R.draw_subtitle(surf, fonts, cur_sub(CAPTIONS["twist"], t_start, t_span, n[0]))
             shake = 0
             if 0.82 < prog < 0.96:                          # impact quand la barre atteint 69%
                 fl = pygame.Surface((W, H), pygame.SRCALPHA); fl.fill((*R.IRAQ_FILL, 55))
