@@ -1,33 +1,48 @@
-# 🏴 Épisode 2 — France vs Irak (2v2 à rôles, 4 IA)
+# 🏴 Épisode 2 — France vs Irak : « Deux IA, même verdict »
 
-Pour la Coupe du Monde 2026, on passe au **2 contre 2 à rôles** : chaque camp a un
-**attaquant** mobile et un **gardien** scotché à sa ligne (déplacement latéral
-seulement). **Quatre réseaux PPO distincts**, chacun avec la physique de son vrai
-joueur (notes EA FC 26) :
+Deuxième épisode de la série **Football-AI** (IA × jeu vidéo). Coupe du Monde 2026.
+Deux intelligences artificielles que **tout oppose** se prononcent sur France-Irak.
+
+- **IA n°1 — la calculatrice** : un modèle statistique (Elo + Poisson, cf
+  [WorldCup2026]) qui *simule* le tournoi des milliers de fois. Verdict : **France à
+  80 %**.
+- **IA n°2 — la joueuse** : **quatre réseaux PPO** qui *jouent* vraiment le match,
+  chacun avec la physique de son vrai joueur (notes EA FC 26).
 
 | | 🇫🇷 France | 🏴 Irak |
 |---|---|---|
-| **Attaquant** | Mbappé — vitesse 97 / frappe 90 / dribble 92 | Ali Al Hamadi — 79 / 63 / 64 |
-| **Gardien** | Maignan — plongeon 84 / mains 83 / réflexes 88 | Jalal Hassan* — 68 / 66 / 69 |
+| **Attaquant** | Mbappé — 97 / 90 / 92 | Ali Al Hamadi — 79 / 63 / 64 |
+| **Gardien** | Maignan — 84 / 83 / 88 | Jalal Hassan* — 68 / 66 / 69 |
 
-\* *Hassan n'a pas de carte EA (club hors ligue licenciée) → stats estimées sur des gardiens AFC comparables.*
+\* *Hassan n'a pas de carte EA → stats estimées sur des gardiens AFC comparables.*
 
-- **Attaquant** : `pace/shooting/dribbling` → vitesse / frappe / agilité.
-- **Gardien** : `réflexes/plongeon` → vivacité latérale + allonge de parade ;
-  `mains` → capture nette **ou** ballon relâché (rebond).
+## Le verdict (chiffres réels, `analyze.py --episodes 300`)
 
-## Le finding
+> Sur **300 matchs** simulés : l'Irak n'a marqué **aucun but**, la France n'a **jamais
+> perdu**. Et un paradoxe : l'Irak a **69 % de possession** mais ne marque pas.
+> **Avoir le ballon ne suffit pas.** Deux méthodes opposées, le même verdict.
 
-Un **modèle de prédiction** (Elo + Poisson, [WorldCup2026]) donne la France à
-**80 %** contre l'Irak. Quatre IA qui *jouent* le match le confirment : sur **300
-matchs**, **la France ne s'incline jamais** (Mbappé clinique, Maignan
-infranchissable). Deux IA totalement différentes, le même verdict.
+Cadrage honnête : ce sont de vrais réseaux PPO, mais petits ; la possession est un
+*proxy* (joueur le plus proche du ballon), pas une stat officielle ; on montre **une**
+simulation, pas une vérité absolue. On ne sur-vend jamais.
 
-> **Tension assumée** : dans ce mini-foot, défendre est plus simple qu'attaquer —
-> des gardiens entraînés *à fond* deviennent imbattables (0-0). On les laisse donc
-> **volontairement battables** (entraînés au warmup seulement, allonge réduite),
-> pour que la star les batte et que le match vive. Le « plus fort » se joue au
-> placement et à l'allonge, pas en rendant les buts impossibles.
+## Le montage (style broadcast, ~60 s, 9:16)
+
+Identité visuelle **« retransmission TV / HUD FIFA »**, volontairement différente de
+l'épisode 1 (qui montrait une pelouse verte rayée + ronds-drapeaux) : pelouse nuit +
+vignette, joueurs = **pastilles couleur d'équipe** (numéro + nom), scorebug type
+chaîne sport, lower-thirds, cartes graphiques animées.
+
+Structure **outcome-first** (sans le vieux beat « génération 1, elles apprennent ») :
+
+1. **HOOK** — « 0 BUT EN 300 MATCHS » plein cadre, puis cut sec sur un but de Mbappé.
+2. **IA n°1** — barre de probabilité qui se remplit 0 → 80 %.
+3. **IA n°2** — révélation des vraies notes EA en cascade.
+4. **MATCH** — highlights : buts de Mbappé, arrêts, ralentis/replays.
+5. **TWIST** — le paradoxe : la barre « ballon pour l'Irak » gonfle jusqu'à 69 %
+   pendant que le **0** but reste figé.
+6. **CTA** — question clivante « QUELLE IA A RAISON ? celle qui calcule / celle qui
+   joue » + boucle de rewatch (retour du « 0 »).
 
 ## Lancer
 
@@ -35,18 +50,19 @@ infranchissable). Deux IA totalement différentes, le même verdict.
 pip install -r ../requirements.txt        # numpy, gymnasium, stable-baselines3, torch, pygame
 
 python train.py                           # entraîne les 4 cerveaux (~12 min, CPU)
-python analyze.py --episodes 300          # profil du match (buts, arrêts, vitesses)
-python render.py --smoke                  # aperçu rapide (physique gardien/parade)
+python analyze.py --episodes 300          # profil du match + chiffres RÉELS du hook
+python render.py --smoke                  # aperçu rapide du nouveau style
+# voix off (XTTS, speaker « Damien Black ») :
+COQUI_TOS_AGREED=1 ~/Projets/AI-Dream/.venv/bin/python \
+    ~/Projets/tiktok-ia-playbook/tts.py --config voiceover.py --out runs/voice_match --force
 python build.py                           # monte la vidéo finale -> runs/final_match.mp4
 ```
 
-- **`env.py`** — terrain 2D, 2 attaquants (action 2D) + 2 gardiens (action 1D),
-  parades capture/relâché, stats EA → physique, observation *miroir* par rôle.
-  Boutons de difficulté gardien (`gk_reach_scale`, `gk_vmax_scale`).
-- **`train.py`** — warmup des 4 cerveaux ; en co-entraînement, seuls les
-  attaquants progressent (gardiens figés, battables).
-- **`build.py`** — montage 9:16 : cold-open, ralenti + replay sur les buts,
-  traînée de balle, **plongeons** sur les arrêts, carte data, voix off + musique.
+- **`env.py`** — terrain 2D, 2 attaquants + 2 gardiens, stats EA → physique.
+- **`render.py`** — rendu broadcast TV : pastilles, scorebug, cartes animées
+  (`draw_pred_card`/`draw_lineup_card`/`draw_data_card`/`draw_end_card`/`draw_zero_overlay`).
+- **`voiceover.py`** — script voix off (structure « Deux IA, même verdict »).
+- **`build.py`** — montage : hook outcome-first, overlays sur gameplay, vrais chiffres.
 
 ---
 
