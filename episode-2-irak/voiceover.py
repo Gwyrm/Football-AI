@@ -11,6 +11,10 @@ Détail contre-intuitif citable : 69% de possession pour l'Irak, zéro but.
 
 Règles playbook : phrases <=12 mots, chiffres en toutes lettres, pas d'em-dash,
 PAS de sigle « IA » dans la voix (XTTS le bute) -> « intelligences artificielles ».
+ANTI LETTRES MUETTES : XTTS-v2 sur-articule parfois les consonnes finales muettes
+(coup, tout, suit, fois, joueurs, nombres composés longs). On préfère des mots qui
+finissent sur une voyelle / un son prononcé (match commence, rattrape, infranchissable,
+fusée). cf [[reference_tiktok_playbook]] table « Mots pièges ».
 
 Génération :
     COQUI_TOS_AGREED=1 ~/Projets/AI-Dream/.venv/bin/python \
@@ -29,20 +33,20 @@ SEGMENTS = [
 
     ("ia2",
      "La seconde ne calcule pas, elle joue. "
-     "Quatre réseaux, les vraies notes des joueurs. "
-     "Mbappé est à quatre-vingt-dix-sept, l'Irak loin derrière."),
+     "Quatre réseaux, avec les vraies notes du jeu. "
+     "Mbappé est une fusée, l'Irak reste loin derrière."),
 
     ("match",
-     "Le coup d'envoi est donné. "
-     "Mbappé fonce, personne ne suit. "
+     "Le match commence. "
+     "Mbappé fonce, personne ne le rattrape. "
      "Encore lui. "
-     "En face, Maignan repousse tout, deux fois. "
+     "En face, Maignan reste infranchissable. "
      "L'Irak a le ballon, mais ne marque pas."),
 
     ("twist",
      "Soixante-neuf pour cent du ballon pour l'Irak. "
      "Et zéro but. "
-     "Les deux intelligences tombent d'accord. "
+     "Les deux intelligences sont d'accord. "
      "Avoir le ballon ne suffit pas."),
 
     ("cta",
