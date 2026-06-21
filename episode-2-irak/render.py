@@ -22,6 +22,10 @@ import pygame.gfxdraw as gfx
 
 import env as E
 
+import sys as _sys
+_sys.path.insert(0, os.path.expanduser("~/Projets/tiktok-ia-playbook"))
+from studio import overlays as O, scene          # moteur d'habillage partagé
+
 W_PX, H_PX, FPS = 1080, 1920, 30
 
 # --- palette broadcast (nuit, contrastée) ---
@@ -66,71 +70,21 @@ def to_screen(px, py):
     return int(sx), int(sy)
 
 
-def _round_rect(surf, rect, color, radius=18, width=0):
-    pygame.draw.rect(surf, color, rect, width, border_radius=radius)
-
-
-def _blurred(src, factor=3):
-    """Flou bon marché : down-scale puis up-scale (gaussian_blur absent de pygame 2.6)."""
-    w, h = src.get_size()
-    small = pygame.transform.smoothscale(src, (max(1, w // factor), max(1, h // factor)))
-    return pygame.transform.smoothscale(small, (w, h))
-
-
-_SHADOW = {}
-
-
-def _soft_shadow(r):
-    """Ombre de contact douce (cache par rayon) : ellipse aplatie floutée."""
-    if r not in _SHADOW:
-        pad = r
-        s = pygame.Surface((2 * r + 2 * pad, 2 * r + 2 * pad), pygame.SRCALPHA)
-        pygame.draw.ellipse(s, (0, 0, 0, 95),
-                            (pad, pad + int(r * 0.55), 2 * r, int(r * 0.95)))
-        _SHADOW[r] = _blurred(s, 3)
-    return _SHADOW[r]
-
-
-def _text_shadow(surf, font, txt, color, cx, cy, off=2, a=150, blur=3):
-    """Texte avec ombre portée douce, centré sur (cx, cy)."""
-    sh = font.render(txt, True, (0, 0, 0))
-    pad = blur * 4
-    s = pygame.Surface((sh.get_width() + 2 * pad, sh.get_height() + 2 * pad), pygame.SRCALPHA)
-    s.blit(sh, (pad, pad))
-    s = _blurred(s, blur)
-    s.set_alpha(a)
-    surf.blit(s, (cx - sh.get_width() // 2 - pad + off, cy - sh.get_height() // 2 - pad + off))
-    g = font.render(txt, True, color)
-    surf.blit(g, (cx - g.get_width() // 2, cy - g.get_height() // 2))
+# --- primitives génériques : déléguées à studio.overlays (plus de duplication) ---
+_round_rect = O.round_rect
+_blurred = O.blurred
+_soft_shadow = O.soft_shadow
+_text_shadow = O.text_shadow
 
 
 def _aa_disc(surf, cx, cy, r, fill, accent, ring=3):
-    """Pastille nette anti-aliasée : disque plein + liseré accent, bords AA."""
-    gfx.filled_circle(surf, cx, cy, r, accent)
-    gfx.filled_circle(surf, cx, cy, r - ring, fill)
-    gfx.aacircle(surf, cx, cy, r, accent)
-    gfx.aacircle(surf, cx, cy, r - ring, fill)
+    O.disc(surf, cx, cy, r, fill, accent, ring, shadow=False)
 
 
 # ---------------------------------------------------------------- écussons drapeaux
 def flag_circle(surf, center, r, stripes, orient="v", takbir=False, ring=GOLD):
-    d = 2 * r
-    tmp = pygame.Surface((d, d), pygame.SRCALPHA)
-    w = d / len(stripes)
-    for i, c in enumerate(stripes):
-        if orient == "v":
-            pygame.draw.rect(tmp, c, (int(i * w), 0, int(w) + 1, d))
-        else:
-            pygame.draw.rect(tmp, c, (0, int(i * w), d, int(w) + 1))
-    if takbir:
-        for k in range(3):
-            x = int(d * (0.30 + 0.20 * k))
-            pygame.draw.line(tmp, IRAQ_GREEN, (x, int(d * 0.46)), (x, int(d * 0.54)), 2)
-    mask = pygame.Surface((d, d), pygame.SRCALPHA)
-    pygame.draw.circle(mask, (255, 255, 255, 255), (r, r), r)
-    tmp.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
-    surf.blit(tmp, (center[0] - r, center[1] - r))
-    pygame.draw.circle(surf, ring or LINE, center, r, 3)
+    O.flag_disc(surf, center, r, stripes, orient, ring=ring or LINE,
+                marks=[IRAQ_GREEN, IRAQ_GREEN, IRAQ_GREEN] if takbir else None)
 
 
 # ---------------------------------------------------------------- pelouse cinématique
@@ -210,9 +164,7 @@ def draw_pitch(surf):
     gx = X0 + FIELD_W // 2 - gw // 2
     pygame.draw.rect(surf, IRAQ_C, (gx, Y0 - 9, gw, 12), border_radius=4)
     pygame.draw.rect(surf, FRANCE_C, (gx, Y0 + FIELD_H - 3, gw, 12), border_radius=4)
-    surf.blit(_lighting(), (0, 0), special_flags=pygame.BLEND_RGB_ADD)   # projecteurs chauds
-    surf.blit(_vignette(), (0, 0))                                       # bord froid
-    surf.blit(_grain()[0], (0, 0), special_flags=pygame.BLEND_RGB_ADD)   # grain STATIQUE (compressible)
+    scene.cinematic(surf)                                                # lumière + vignette + grain (studio)
 
 
 # ---------------------------------------------------------------- pastille joueur
@@ -292,21 +244,7 @@ def draw_scorebug(surf, fonts, score, clock=None, minute=None, goals=None, phase
 
 # ---------------------------------------------------------------- lower third
 def draw_lower_third(surf, fonts, text, accent=GOLD):
-    if not text:
-        return
-    t = fonts["cap"].render(text, True, LINE)
-    if t.get_width() > W_PX - 200:
-        sz = max(30, int(50 * (W_PX - 200) / t.get_width()))
-        t = pygame.font.Font(ARIALB, sz).render(text, True, LINE)
-    bw = t.get_width() + 150
-    bh = 84
-    bx, by = W_PX // 2 - bw // 2, H_PX - 200
-    bar = pygame.Surface((bw, bh), pygame.SRCALPHA)
-    _round_rect(bar, (0, 0, bw, bh), (*PANEL, 230), radius=14)
-    pygame.draw.rect(bar, accent, (0, 0, 12, bh), border_top_left_radius=14, border_bottom_left_radius=14)
-    surf.blit(bar, (bx, by))
-    surf.blit(t, (W_PX // 2 - t.get_width() // 2 + 6, by + bh // 2 - t.get_height() // 2))
-    pygame.draw.line(surf, (*accent, 255), (bx + 24, by + bh - 3), (bx + bw - 24, by + bh - 3), 3)
+    O.lower_third(surf, fonts["cap"], text, LINE, accent, PANEL, font_path=ARIALB)
 
 
 def draw_subtitle(surf, fonts, text, accent=GOLD):
@@ -393,16 +331,7 @@ def draw(surf, st, score, fonts, caption="", names=("", ""), flash=None, banner=
 
 
 def draw_banner(surf, fonts, txt, col):
-    """Bandeau de but/arrêt type incrustation TV (bloc couleur qui barre l'écran)."""
-    b = fonts["huge"].render(txt, True, (255, 255, 255))
-    bh = b.get_height() + 30
-    by = int(0.36 * H_PX)
-    strip = pygame.Surface((W_PX, bh), pygame.SRCALPHA)
-    strip.fill((*col, 235))
-    surf.blit(strip, (0, by))
-    pygame.draw.line(surf, GOLD, (0, by), (W_PX, by), 4)
-    pygame.draw.line(surf, GOLD, (0, by + bh), (W_PX, by + bh), 4)
-    surf.blit(b, (W_PX // 2 - b.get_width() // 2, by + 15))
+    O.banner(surf, fonts["huge"], txt, col, GOLD)
 
 
 # ---------------------------------------------------------------- effet plongeon gardien
@@ -424,9 +353,7 @@ def draw_keeper_dive(surf, gk_center, ball_center, r, fill, accent, prog=0.0):
 
 # ============================================================ CARTES GRAPHIQUES
 def _veil(surf, alpha=170):
-    """Assombrit le gameplay derrière une carte (playbook : jamais d'écran noir fixe)."""
-    v = pygame.Surface((W_PX, H_PX), pygame.SRCALPHA); v.fill((6, 9, 13, alpha))
-    surf.blit(v, (0, 0))
+    O.veil(surf, alpha=alpha)
 
 
 def _kicker(surf, fonts, x, y, text, color):
@@ -564,7 +491,7 @@ def draw_end_card(surf, fonts, score, names, poss, vmax, prog=1.0):
     """Carton de fin qui SE CONSTRUIT (prog) : score -> stats -> question clivante.
     poss = (possession France %, possession Irak %)."""
     surf.fill(BG)
-    surf.blit(_vignette(), (0, 0))
+    scene.cinematic(surf)
     prog = max(0.0, min(1.0, prog))
     cx = W_PX // 2
     _kicker(surf, fonts, cx - 95, 200, "TEMPS RÉGLEMENTAIRE", GOLD)

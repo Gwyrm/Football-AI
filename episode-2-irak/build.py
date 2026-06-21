@@ -29,8 +29,12 @@ import numpy as np
 import pygame
 from stable_baselines3 import PPO
 
+import sys as _sys
+_sys.path.insert(0, os.path.expanduser("~/Projets/tiktok-ia-playbook"))
+import studio
+from studio import music                      # lit musical partagé
+
 import env as E
-import music
 import render as R
 
 RUNS = os.path.join(os.path.dirname(__file__), "runs")
@@ -401,46 +405,23 @@ def main():
               f"({n[0]} frames ≈ {n[0]/FPS:.0f}s)")
 
         # ---- audio : voix concaténée (SANS silence de tête) + musique duckée ----
+        # ---- audio (voix + musique duckée) + EXPORT multi-plateforme via studio ----
         order = ["hook", "ia1", "ia2", "match", "twist", "cta"]
-        srcs = [os.path.join(VOICE, f"{x}.wav") for x in order]
-        with wave.open(srcs[0], "rb") as r0:
-            params = r0.getparams()
-        voice_all = os.path.join(RUNS, "voice_match_all.wav")
-        with wave.open(voice_all, "wb") as w:
-            w.setparams(params)
-            for s in srcs:
-                with wave.open(s, "rb") as r:
-                    w.writeframes(r.readframes(r.getnframes()))
-
-        with wave.open(voice_all, "rb") as r:
-            vp = r.getparams(); raw = r.readframes(r.getnframes())
-        voice = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-        sr = vp.framerate
-        bed = music.make_music(len(voice) / sr, sr)
-        m = min(len(voice), len(bed))
-        v, b = voice[:m], bed[:m]
-        k = max(1, int(sr * 0.05))
-        envlp = np.convolve(np.abs(v), np.ones(k) / k, mode="same")
-        envlp = envlp / (envlp.max() + 1e-6)
-        gain = 0.12 - 0.085 * np.clip(envlp * 3.0, 0, 1)
-        gk = max(1, int(sr * 0.12))
-        gain = np.convolve(gain, np.ones(gk) / gk, mode="same")
-        mix = np.clip(v + b * gain, -1, 1)
-        audio = os.path.join(RUNS, "audio_match.wav")
-        with wave.open(audio, "wb") as w:
-            w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
-            w.writeframes((mix * 32767).astype("<i2").tobytes())
-
-        out = os.path.join(RUNS, "final_match.mp4")
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS),
-                        "-i", os.path.join(tmp, "%05d.png"), "-i", audio,
-                        "-vf", "scale=in_range=full:out_range=tv,format=yuv420p",
-                        "-c:v", "libx264", "-crf", "20", "-preset", "slow",
-                        "-x264-params", "aq-mode=3",
-                        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-                        "-movflags", "+faststart", "-c:a", "aac", "-b:a", "160k",
-                        "-shortest", out], check=True)
-        print(f"Saved {out}  ({n[0]} frames ≈ {n[0]/FPS:.0f}s)")
+        mtg = studio.Montage(VOICE, size=(W, H), fps=FPS, workdir=tmp)
+        audio = mtg.assemble_audio(order, music_make=music.make)
+        meta = dict(
+            title="Deux IA prédisent France-Irak. Même verdict.",
+            description=(
+                "Deux intelligences artificielles que tout oppose se prononcent sur France-Irak. "
+                "L'une calcule (Elo + Poisson, 80%), l'autre joue vraiment le match (quatre réseaux). "
+                "Sur trois cents matchs, l'Irak n'a jamais marqué. Paradoxe : 69% de possession, zéro but. "
+                "Et toi, quelle IA a raison, celle qui calcule ou celle qui joue ?"),
+            hashtags=["CoupeDuMonde2026", "France", "Irak", "Mbappe", "footballtiktok",
+                      "IA", "intelligenceartificielle", "simulation", "EAFC26", "WorldCup2026"],
+            hook="L'Irak n'a jamais marqué contre la France. Deux IA viennent de le prouver.",
+        )
+        outs = mtg.export(["tiktok", "youtube_shorts"], audio, RUNS, name="final_match", metadata=meta)
+        print(f"score {montage_score}  ({n[0]} frames ≈ {n[0]/FPS:.0f}s)  ->  {list(outs.values())}")
 
 
 if __name__ == "__main__":
