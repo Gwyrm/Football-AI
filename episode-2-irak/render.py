@@ -18,6 +18,7 @@ import tempfile
 
 import numpy as np
 import pygame
+import pygame.gfxdraw as gfx
 
 import env as E
 
@@ -69,6 +70,48 @@ def _round_rect(surf, rect, color, radius=18, width=0):
     pygame.draw.rect(surf, color, rect, width, border_radius=radius)
 
 
+def _blurred(src, factor=3):
+    """Flou bon marché : down-scale puis up-scale (gaussian_blur absent de pygame 2.6)."""
+    w, h = src.get_size()
+    small = pygame.transform.smoothscale(src, (max(1, w // factor), max(1, h // factor)))
+    return pygame.transform.smoothscale(small, (w, h))
+
+
+_SHADOW = {}
+
+
+def _soft_shadow(r):
+    """Ombre de contact douce (cache par rayon) : ellipse aplatie floutée."""
+    if r not in _SHADOW:
+        pad = r
+        s = pygame.Surface((2 * r + 2 * pad, 2 * r + 2 * pad), pygame.SRCALPHA)
+        pygame.draw.ellipse(s, (0, 0, 0, 95),
+                            (pad, pad + int(r * 0.55), 2 * r, int(r * 0.95)))
+        _SHADOW[r] = _blurred(s, 3)
+    return _SHADOW[r]
+
+
+def _text_shadow(surf, font, txt, color, cx, cy, off=2, a=150, blur=3):
+    """Texte avec ombre portée douce, centré sur (cx, cy)."""
+    sh = font.render(txt, True, (0, 0, 0))
+    pad = blur * 4
+    s = pygame.Surface((sh.get_width() + 2 * pad, sh.get_height() + 2 * pad), pygame.SRCALPHA)
+    s.blit(sh, (pad, pad))
+    s = _blurred(s, blur)
+    s.set_alpha(a)
+    surf.blit(s, (cx - sh.get_width() // 2 - pad + off, cy - sh.get_height() // 2 - pad + off))
+    g = font.render(txt, True, color)
+    surf.blit(g, (cx - g.get_width() // 2, cy - g.get_height() // 2))
+
+
+def _aa_disc(surf, cx, cy, r, fill, accent, ring=3):
+    """Pastille nette anti-aliasée : disque plein + liseré accent, bords AA."""
+    gfx.filled_circle(surf, cx, cy, r, accent)
+    gfx.filled_circle(surf, cx, cy, r - ring, fill)
+    gfx.aacircle(surf, cx, cy, r, accent)
+    gfx.aacircle(surf, cx, cy, r - ring, fill)
+
+
 # ---------------------------------------------------------------- écussons drapeaux
 def flag_circle(surf, center, r, stripes, orient="v", takbir=False, ring=GOLD):
     d = 2 * r
@@ -92,21 +135,52 @@ def flag_circle(surf, center, r, stripes, orient="v", takbir=False, ring=GOLD):
 
 # ---------------------------------------------------------------- pelouse cinématique
 _VIGNETTE = None
+_LIGHT = None
+_GRAIN = None
+_TICK = [0]
+
+
+def _radial(cx_f, cy_f):
+    """Champ radial lisse [0..1] (1 au centre donné, 0 aux coins)."""
+    ys, xs = np.mgrid[0:H_PX, 0:W_PX]
+    d = np.sqrt((xs - W_PX * cx_f) ** 2 + (ys - H_PX * cy_f) ** 2)
+    return d / d.max()
 
 
 def _vignette():
+    """Vignette froide lisse (numpy, sans banding)."""
     global _VIGNETTE
     if _VIGNETTE is None:
+        t = _radial(0.5, 0.5)
+        a = (np.clip(t, 0, 1) ** 2 * 165).astype(np.uint8)
         v = pygame.Surface((W_PX, H_PX), pygame.SRCALPHA)
-        cx, cy = W_PX // 2, H_PX // 2
-        maxd = math.hypot(cx, cy)
-        for i in range(24):                       # anneaux concentriques assombris
-            t = i / 23
-            rad = int(maxd * (1 - t))
-            a = int(150 * t * t)
-            pygame.draw.circle(v, (0, 0, 0, a), (cx, cy), rad)
+        rgb = pygame.surfarray.pixels3d(v)
+        rgb[:] = np.array([4, 7, 11])[None, None, :]          # noir légèrement froid
+        del rgb
+        pygame.surfarray.pixels_alpha(v)[:] = a.T
         _VIGNETTE = v
     return _VIGNETTE
+
+
+def _lighting():
+    """Spot chaud doux décentré vers le haut (projecteurs), additif premultiplié."""
+    global _LIGHT
+    if _LIGHT is None:
+        t = _radial(0.5, 0.40)
+        inten = np.clip(1 - t / 0.85, 0, 1) ** 2                  # 0..1
+        warm = np.array([255, 240, 205]) * (20 / 255.0)
+        rgb = (inten[:, :, None] * warm[None, None, :]).astype(np.uint8)
+        _LIGHT = pygame.surfarray.make_surface(np.transpose(rgb, (1, 0, 2)))
+    return _LIGHT
+
+
+def _grain():
+    """Grain monochrome très subtil STATIQUE (anti-banding), additif, compressible."""
+    global _GRAIN
+    if _GRAIN is None:
+        g = np.random.default_rng(0).integers(0, 14, (H_PX, W_PX, 1), dtype=np.uint8).repeat(3, axis=2)
+        _GRAIN = [pygame.surfarray.make_surface(np.transpose(g, (1, 0, 2)))]
+    return _GRAIN
 
 
 def draw_pitch(surf):
@@ -136,24 +210,21 @@ def draw_pitch(surf):
     gx = X0 + FIELD_W // 2 - gw // 2
     pygame.draw.rect(surf, IRAQ_C, (gx, Y0 - 9, gw, 12), border_radius=4)
     pygame.draw.rect(surf, FRANCE_C, (gx, Y0 + FIELD_H - 3, gw, 12), border_radius=4)
-    surf.blit(_vignette(), (0, 0))
+    surf.blit(_lighting(), (0, 0), special_flags=pygame.BLEND_RGB_ADD)   # projecteurs chauds
+    surf.blit(_vignette(), (0, 0))                                       # bord froid
+    surf.blit(_grain()[0], (0, 0), special_flags=pygame.BLEND_RGB_ADD)   # grain STATIQUE (compressible)
 
 
 # ---------------------------------------------------------------- pastille joueur
 def draw_token(surf, center, r, fill, accent, num, fonts, label=None, top=False):
     cx, cy = center
-    sh = pygame.Surface((2 * r + 12, 2 * r + 12), pygame.SRCALPHA)   # ombre portée
-    pygame.draw.ellipse(sh, (0, 0, 0, 120), (6, r, 2 * r, r + 4))
-    surf.blit(sh, (cx - r - 6, cy - r - 2))
-    pygame.draw.circle(surf, fill, (cx, cy), r)                       # disque plein
+    sh = _soft_shadow(r)                                              # ombre de contact douce
+    surf.blit(sh, (cx - sh.get_width() // 2, cy - sh.get_height() // 2 + int(r * 0.30)))
+    _aa_disc(surf, cx, cy, r, fill, accent)                           # pastille nette anti-aliasée
     hi = pygame.Surface((2 * r, 2 * r), pygame.SRCALPHA)              # petit glint discret
     pygame.draw.circle(hi, (255, 255, 255, 26), (r, int(r * 0.55)), int(r * 0.5))
     surf.blit(hi, (cx - r, cy - r), special_flags=pygame.BLEND_RGBA_ADD)
-    pygame.draw.circle(surf, accent, (cx, cy), r, 3)                  # liseré
-    nt = fonts["num"].render(str(num), True, (255, 255, 255))         # numéro
-    sh2 = fonts["num"].render(str(num), True, (0, 0, 0))
-    surf.blit(sh2, (cx - nt.get_width() // 2 + 2, cy - nt.get_height() // 2))
-    surf.blit(nt, (cx - nt.get_width() // 2, cy - nt.get_height() // 2 - 2))
+    _text_shadow(surf, fonts["num"], str(num), (255, 255, 255), cx, cy - 2, off=2, a=140)
     if label:                                                         # étiquette nom
         lt = fonts["name"].render(label, True, (255, 255, 255))
         pw, ph = lt.get_width() + 22, lt.get_height() + 8
@@ -165,7 +236,7 @@ def draw_token(surf, center, r, fill, accent, num, fonts, label=None, top=False)
 
 
 # ---------------------------------------------------------------- scorebug broadcast
-def draw_scorebug(surf, fonts, score, clock=None):
+def draw_scorebug(surf, fonts, score, clock=None, minute=None, goals=None, phase=None):
     bw, bh = 560, 96
     bx, by = W_PX // 2 - bw // 2, 36
     panel = pygame.Surface((bw, bh), pygame.SRCALPHA)
@@ -179,15 +250,44 @@ def draw_scorebug(surf, fonts, score, clock=None):
     surf.blit(fa, (bx + 92, cy - fa.get_height() // 2))
     ia = fonts["label"].render("IRQ", True, IRAQ_C)
     surf.blit(ia, (bx + bw - 92 - ia.get_width(), cy - ia.get_height() // 2))
-    sc = fonts["score"].render(f"{score[0]} - {score[1]}", True, LINE)
-    surf.blit(sc, (W_PX // 2 - sc.get_width() // 2, cy - sc.get_height() // 2 - 4))
+    _text_shadow(surf, fonts["score"], f"{score[0]} - {score[1]}", LINE, W_PX // 2, cy - 4, off=2, a=120)
+    # ligne de chips : phase (RÉSUMÉ) + horloge
+    y1 = by + bh + 6
+    items = [("phase", phase)] if phase else []
     if clock:
-        ct = fonts["tiny"].render(clock, True, (190, 205, 215))
-        chip_w = ct.get_width() + 20
-        chip = pygame.Surface((chip_w, 34), pygame.SRCALPHA)
-        _round_rect(chip, (0, 0, chip_w, 34), (0, 0, 0, 160), radius=8)
-        surf.blit(chip, (W_PX // 2 - chip_w // 2, by + bh + 6))
-        surf.blit(ct, (W_PX // 2 - ct.get_width() // 2, by + bh + 11))
+        items.append(("clock", clock))
+    if items:
+        rends = [(k, fonts["tiny"].render(t, True, (10, 12, 16) if k == "phase" else (200, 212, 222)))
+                 for k, t in items]
+        gap = 10
+        total = sum(t.get_width() + 24 for _, t in rends) + gap * (len(rends) - 1)
+        x = W_PX // 2 - total // 2
+        for k, t in rends:
+            cw = t.get_width() + 24
+            if k == "phase":
+                _round_rect(surf, (x, y1, cw, 34), GOLD, radius=8)
+            else:
+                chip = pygame.Surface((cw, 34), pygame.SRCALPHA)
+                _round_rect(chip, (0, 0, cw, 34), (0, 0, 0, 160), radius=8)
+                surf.blit(chip, (x, y1))
+            surf.blit(t, (x + 12, y1 + (34 - t.get_height()) // 2))
+            x += cw + gap
+    # timeline 0'->90' + marqueurs de buts (accumulation 0-0 -> final)
+    if minute is not None:
+        rail_w = 360
+        rx = W_PX // 2 - rail_w // 2
+        ry = y1 + (46 if items else 8)
+        track = pygame.Surface((rail_w, 6), pygame.SRCALPHA)
+        _round_rect(track, (0, 0, rail_w, 6), (255, 255, 255, 55), radius=3)
+        surf.blit(track, (rx, ry))
+        fillw = max(2, int(rail_w * max(0.0, min(1.0, minute / 90.0))))
+        _round_rect(surf, (rx, ry, fillw, 6), GOLD, radius=3)
+        for m, side in (goals or []):
+            gx = rx + int(rail_w * min(m, 90) / 90.0)
+            gfx.filled_circle(surf, gx, ry + 3, 7, FRANCE_FILL if side == 0 else IRAQ_FILL)
+            gfx.aacircle(surf, gx, ry + 3, 7, (255, 255, 255))
+        gfx.filled_circle(surf, rx + fillw, ry + 3, 5, (255, 255, 255))
+        gfx.aacircle(surf, rx + fillw, ry + 3, 5, (255, 255, 255))
 
 
 # ---------------------------------------------------------------- lower third
@@ -242,7 +342,7 @@ def draw_subtitle(surf, fonts, text, accent=GOLD):
 
 # ---------------------------------------------------------------- le terrain + tout
 def draw(surf, st, score, fonts, caption="", names=("", ""), flash=None, banner=None,
-         ghosts=None, clock=None, accent=GOLD):
+         ghosts=None, clock=None, accent=GOLD, phase=None, minute=None, goals=None):
     draw_pitch(surf)
     # allonge des gardiens (arcs ténus dorés)
     for side, who in ((0, "Maignan"), (1, "Hassan")):
@@ -271,15 +371,20 @@ def draw(surf, st, score, fonts, caption="", names=("", ""), flash=None, banner=
     draw_token(surf, to_screen(*st["gk0"]), gr, FRANCE_FILL, GOLD, NUM["gk0"], fonts)
     draw_token(surf, to_screen(*st["p0"]), pr, FRANCE_FILL, FRANCE_C, NUM["p0"], fonts,
                label=names[0] or None, top=False)
-    # balle (avec halo)
+    # balle : halo dégonflé + micro-ombre de contact + cœur anti-aliasé
     bc = to_screen(*st["ball"])
-    glow = pygame.Surface((br * 6, br * 6), pygame.SRCALPHA)
-    pygame.draw.circle(glow, (255, 255, 255, 70), (br * 3, br * 3), br * 2)
-    surf.blit(glow, (bc[0] - br * 3, bc[1] - br * 3))
-    pygame.draw.circle(surf, BALLC, bc, max(br, 10))
+    brr = max(br, 10)
+    gr = int(brr * 1.4)
+    glow = pygame.Surface((gr * 2, gr * 2), pygame.SRCALPHA)
+    pygame.draw.circle(glow, (255, 255, 255, 35), (gr, gr), gr)
+    surf.blit(glow, (bc[0] - gr, bc[1] - gr))
+    bsh = _soft_shadow(brr)
+    surf.blit(bsh, (bc[0] - bsh.get_width() // 2, bc[1] - bsh.get_height() // 2 + int(brr * 0.3)))
+    gfx.filled_circle(surf, bc[0], bc[1], brr, BALLC)
+    gfx.aacircle(surf, bc[0], bc[1], brr, BALLC)
     # HUD broadcast
     if score is not None:
-        draw_scorebug(surf, fonts, score, clock)
+        draw_scorebug(surf, fonts, score, clock, minute, goals, phase)
     if flash:
         fl = pygame.Surface((W_PX, H_PX), pygame.SRCALPHA); fl.fill(flash); surf.blit(fl, (0, 0))
     if banner:
@@ -534,6 +639,39 @@ def draw_zero_overlay(surf, fonts, pulse=1.0):
     draw_lower_third(surf, fonts, "L'IRAK N'A JAMAIS MARQUÉ CONTRE LA FRANCE", accent=IRAQ_FILL)
 
 
+def draw_kickoff_overlay(surf, fonts, pulse=1.0):
+    """Coup d'envoi : cercle d'engagement qui pulse + bandeau COUP D'ENVOI.
+    Sans veil (le scorebug 0-0 / 0' reste net dessous)."""
+    pulse = max(0.0, min(1.0, pulse))
+    ccx, ccy = X0 + FIELD_W // 2, Y0 + FIELD_H // 2
+    rr = int(70 + 30 * pulse)
+    ring = pygame.Surface((rr * 2 + 8, rr * 2 + 8), pygame.SRCALPHA)
+    pygame.draw.circle(ring, (*GOLD, int(170 * (1 - 0.65 * pulse))), (rr + 4, rr + 4), rr, 4)
+    surf.blit(ring, (ccx - rr - 4, ccy - rr - 4))
+    _text_shadow(surf, fonts["title_vs"], "COUP D'ENVOI", GOLD, W_PX // 2, int(0.30 * H_PX))
+
+
+def draw_fulltime_overlay(surf, fonts, score, goals=None):
+    """Coup de sifflet final : 90' + score + timeline pleine (bookend du coup d'envoi)."""
+    _veil(surf, alpha=150)
+    cx = W_PX // 2
+    _text_shadow(surf, fonts["huge"], "90'", GOLD, cx, int(0.27 * H_PX))
+    _text_shadow(surf, fonts["title_vs"], "COUP DE SIFFLET FINAL", LINE, cx, int(0.40 * H_PX))
+    sub = fonts["cap"].render(f"FRANCE  {score[0]} - {score[1]}  IRAK", True, LINE)
+    surf.blit(sub, (cx - sub.get_width() // 2, int(0.45 * H_PX)))
+    rail_w = 440
+    rx = cx - rail_w // 2
+    ry = int(0.53 * H_PX)
+    track = pygame.Surface((rail_w, 8), pygame.SRCALPHA)
+    _round_rect(track, (0, 0, rail_w, 8), (255, 255, 255, 70), radius=4)
+    surf.blit(track, (rx, ry))
+    _round_rect(surf, (rx, ry, rail_w, 8), GOLD, radius=4)
+    for m, side in (goals or []):
+        gx = rx + int(rail_w * min(m, 90) / 90.0)
+        gfx.filled_circle(surf, gx, ry + 4, 8, FRANCE_FILL if side == 0 else IRAQ_FILL)
+        gfx.aacircle(surf, gx, ry + 4, 8, (255, 255, 255))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke", action="store_true")
@@ -592,7 +730,10 @@ def main():
         os.makedirs(os.path.dirname(out), exist_ok=True)
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS),
                         "-i", os.path.join(tmp, "%05d.png"),
-                        "-c:v", "libx264", "-pix_fmt", "yuv420p", out], check=True)
+                        "-vf", "scale=in_range=full:out_range=tv,format=yuv420p",
+                        "-c:v", "libx264", "-crf", "20", "-preset", "slow",
+                        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                        "-movflags", "+faststart", out], check=True)
         print(f"Saved {out}  ({n} frames ≈ {n / FPS:.0f}s)  score {score}")
 
 

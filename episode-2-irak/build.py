@@ -227,22 +227,25 @@ def main():
                     R.draw_subtitle(surf, fonts, cur_sub(phrases, start, span, n[0]))
                 save()
 
-        def goal_celebration(stream, last_st, target, fill_col, capf):
+        clk = lambda m: f"{int(min(90, m))}'"
+
+        def goal_celebration(stream, last_st, target, fill_col, capf, minute, goals):
             for st in list(stream.state_hist)[-7:]:           # mini-replay ralenti (2x)
                 for _ in range(2):
                     if n[0] >= target:
                         return
                     R.draw(surf, st, stream.score, fonts, capf(), NAMES, ghosts=[],
-                           clock=clock_str(n[0]))
+                           clock=clk(minute()), phase="RÉSUMÉ", minute=minute(), goals=list(goals))
                     save()
             f = 0
             while n[0] < target and f < int(0.7 * FPS):
                 R.draw(surf, last_st, stream.score, fonts, capf(), NAMES,
                        flash=(255, 255, 255, 150 - f * 24) if f < 7 else None,
-                       banner=("BUT", fill_col), clock=clock_str(n[0]))
+                       banner=("BUT", fill_col), clock=clk(minute()),
+                       phase="RÉSUMÉ", minute=minute(), goals=list(goals))
                 save(shake=13 if f < 7 else 0); f += 1
 
-        def save_celebration(stream, last_st, side, target, capf):
+        def save_celebration(stream, last_st, side, target, capf, minute, goals):
             gkc = R.to_screen(*last_st[f"gk{side}"]); bc = R.to_screen(*last_st["ball"])
             pr = int(E.PR / E.W * R.FIELD_W) + 14
             fill_col = R.FRANCE_FILL if side == 0 else R.IRAQ_FILL
@@ -250,37 +253,66 @@ def main():
             while n[0] < target and f < dur:
                 R.draw(surf, last_st, stream.score, fonts, capf(), NAMES,
                        banner=("ARRÊT", R.GOLD), flash=(*R.GOLD, 90) if f < 4 else None,
-                       clock=clock_str(n[0]))
+                       clock=clk(minute()), phase="RÉSUMÉ", minute=minute(), goals=list(goals))
                 R.draw_keeper_dive(surf, gkc, bc, int(pr * 0.8), fill_col, R.GOLD, f / dur)
                 save(); f += 1
 
-        def run_montage(seeds, target, phrases):
+        def run_match(seeds, target, phrases):
+            """Beat MATCH = un match complet : COUP D'ENVOI -> RÉSUMÉ horodaté -> SIFFLET FINAL.
+            Coup d'envoi et sifflet final sont taillés DANS le budget (pas de désync A/V)."""
             mstart, mspan = n[0], max(1, target - n[0])
+            kick_f, ft_f = int(1.4 * FPS), int(1.2 * FPS)
+            hi_end = max(mstart + kick_f + 1, target - ft_f)
+            goals = []                                        # (minute, side) qui s'accumulent
+            minute = lambda: min(90.0, 90.0 * (n[0] - mstart) / mspan)
             capf = lambda: cur_sub(phrases, mstart, mspan, n[0])
+            # --- COUP D'ENVOI : ballon au rond central, score remis à 0-0 ---
+            montage_score[:] = [0, 0]
+            ko = Stream(env, models, seed0=480)
+            while n[0] < mstart + kick_f:
+                st, _ = ko.step()
+                st = dict(st); st["ball"] = np.array([E.L / 2, E.W / 2])
+                R.draw(surf, st, [0, 0], fonts, capf(), NAMES, clock="0'",
+                       phase="COUP D'ENVOI", minute=0.0, goals=[])
+                R.draw_kickoff_overlay(surf, fonts,
+                                       pulse=((n[0] - mstart) % int(0.7 * FPS)) / (0.7 * FPS))
+                save()
+            # --- RÉSUMÉ : highlights horodatés, score strictement croissant ---
             si = 0
-            while n[0] < target and si < len(seeds):
+            while n[0] < hi_end and si < len(seeds):
                 kind, s = seeds[si]; si += 1
                 stream = Stream(env, models, seeds=[s]); stream.score = list(montage_score)
                 ended = False
-                while not ended and n[0] < target:
+                while not ended and n[0] < hi_end:
                     st, info = stream.step()
                     R.draw(surf, st, stream.score, fonts, capf(), NAMES, ghosts=stream.ghosts(),
-                           clock=clock_str(n[0]))
+                           clock=clk(minute()), phase="RÉSUMÉ", minute=minute(), goals=list(goals))
                     save()
                     if "goal" in info:
                         montage_score[:] = stream.score
-                        goal_celebration(stream, st, target, R.FRANCE_FILL, capf); ended = True
+                        goals.append((minute(), 0 if info["goal"] == "top" else 1))
+                        goal_celebration(stream, st, hi_end, R.FRANCE_FILL, capf, minute, goals)
+                        ended = True
                     elif "save" in info and kind == "MA":
-                        save_celebration(stream, st, info["save"], target, capf); ended = True
+                        save_celebration(stream, st, info["save"], hi_end, capf, minute, goals)
+                        ended = True
                     ended = ended or stream.done
                 acc(stream)
             tail = Stream(env, models, seed0=950); tail.score = list(montage_score)
-            while n[0] < target:
+            while n[0] < hi_end:
                 st, _ = tail.step()
-                R.draw(surf, st, tail.score, fonts, capf(), NAMES,
-                       ghosts=tail.ghosts(), clock=clock_str(n[0]))
+                R.draw(surf, st, tail.score, fonts, capf(), NAMES, ghosts=tail.ghosts(),
+                       clock=clk(minute()), phase="RÉSUMÉ", minute=minute(), goals=list(goals))
                 save()
             acc(tail)
+            # --- COUP DE SIFFLET FINAL : 90', score final, timeline pleine ---
+            ft = Stream(env, models, seed0=960)
+            while n[0] < target:
+                st, _ = ft.step()
+                R.draw(surf, st, list(montage_score), fonts, "", NAMES,
+                       clock="90'", phase="FIN", minute=90.0, goals=list(goals))
+                R.draw_fulltime_overlay(surf, fonts, list(montage_score), goals)
+                save()
 
         # ---- 1) HOOK outcome-first : "0 BUT EN 300 MATCHS" puis but de Mbappé ----
         hook_t = seg("hook")
@@ -288,30 +320,27 @@ def main():
         z = Stream(env, models, seed0=410)
         while n[0] < zero_until:                            # gameplay live SOUS l'overlay (jamais figé)
             st, _ = z.step()
-            R.draw(surf, st, [0, 0], fonts, "", NAMES, ghosts=z.ghosts(), clock=clock_str(n[0]))
+            R.draw(surf, st, None, fonts, "", NAMES, ghosts=z.ghosts())   # teaser : pas de scorebug
             R.draw_zero_overlay(surf, fonts, pulse=min(1.0, n[0] / (0.5 * FPS)))
             save()
-        intro = Stream(env, models, seeds=[fra[0]])         # cut sec sur le but
+        intro = Stream(env, models, seeds=[fra[0]])         # cut sec sur le but (teaser, hors-match)
         while n[0] < hook_t:
             st, info = intro.step()
-            R.draw(surf, st, intro.score, fonts, "FRANCE  vs  IRAK", NAMES,
-                   ghosts=intro.ghosts(), clock=clock_str(n[0]))
+            R.draw(surf, st, None, fonts, "FRANCE  vs  IRAK", NAMES, ghosts=intro.ghosts())
             save()
             if "goal" in info:
-                montage_score[:] = intro.score
                 f = 0
                 while n[0] < hook_t and f < int(1.5 * FPS):
-                    R.draw(surf, st, intro.score, fonts, "FRANCE · INVAINCUE", NAMES,
+                    R.draw(surf, st, None, fonts, "FRANCE · INVAINCUE", NAMES,
                            flash=(255, 255, 255, 160 - f * 24) if f < 7 else None,
-                           banner=("BUT", R.FRANCE_FILL), clock=clock_str(n[0]))
+                           banner=("BUT", R.FRANCE_FILL))
                     save(shake=13 if f < 7 else 0); f += 1
                 break
         acc(intro)
-        amb = Stream(env, models, seed0=400); amb.score = list(montage_score)
+        amb = Stream(env, models, seed0=400)
         while n[0] < hook_t:                                # courte suite de jeu (plus de gros bloc mou)
             st, _ = amb.step()
-            R.draw(surf, st, amb.score, fonts, "Deux IA le confirment", NAMES,
-                   ghosts=amb.ghosts(), clock=clock_str(n[0]))
+            R.draw(surf, st, None, fonts, "Deux IA le confirment", NAMES, ghosts=amb.ghosts())
             save()
 
         # ---- 2) IA Nº1 : la calculatrice (barre qui se remplit 0 -> 80%) ----
@@ -335,16 +364,15 @@ def main():
             if fi % 2 == 0 and gk_seeds:
                 duel.append(gk_seeds.pop(0))
         duel += gk_seeds
-        run_montage(duel, n[0] + seg("match"), CAPTIONS["match"])
+        run_match(duel, n[0] + seg("match"), CAPTIONS["match"])
 
         # ---- 5) TWIST : barre possession 0->69% qui gonfle, le ZÉRO reste fixe ----
         s3 = Stream(env, models, seed0=700); s3.score = list(montage_score)
         twist_t = n[0] + seg("twist"); t_start = n[0]; t_span = max(1, twist_t - t_start)
-        frozen = list(montage_score)
         while n[0] < twist_t:
             st, _ = s3.step()
             prog = min(1.0, (n[0] - t_start) / (t_span * 0.6))
-            R.draw(surf, st, frozen, fonts, "", NAMES, ghosts=s3.ghosts(), clock=clock_str(n[0]))
+            R.draw(surf, st, None, fonts, "", NAMES, ghosts=s3.ghosts())   # post-match : pas de scorebug
             R.draw_data_card(surf, fonts, IRAK_GOALS, POSS_IRAK, PRED_FRA, prog=prog)
             R.draw_subtitle(surf, fonts, cur_sub(CAPTIONS["twist"], t_start, t_span, n[0]))
             shake = 0
@@ -361,8 +389,7 @@ def main():
         while n[0] < cta_t:
             if cta_t - n[0] <= loop_frames:
                 st, _ = zc.step()
-                R.draw(surf, st, [montage_score[0], 0], fonts, "", NAMES, ghosts=zc.ghosts(),
-                       clock=clock_str(n[0]))
+                R.draw(surf, st, None, fonts, "", NAMES, ghosts=zc.ghosts())
                 R.draw_zero_overlay(surf, fonts, pulse=0.5 + 0.4 * math.sin(n[0] * 0.4))
             else:
                 prog = min(1.0, (n[0] - c_start) / (c_span * 0.75))
@@ -407,7 +434,11 @@ def main():
         out = os.path.join(RUNS, "final_match.mp4")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS),
                         "-i", os.path.join(tmp, "%05d.png"), "-i", audio,
-                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                        "-vf", "scale=in_range=full:out_range=tv,format=yuv420p",
+                        "-c:v", "libx264", "-crf", "20", "-preset", "slow",
+                        "-x264-params", "aq-mode=3",
+                        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                        "-movflags", "+faststart", "-c:a", "aac", "-b:a", "160k",
                         "-shortest", out], check=True)
         print(f"Saved {out}  ({n[0]} frames ≈ {n[0]/FPS:.0f}s)")
 
