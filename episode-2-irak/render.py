@@ -36,6 +36,7 @@ BALLC = (252, 252, 250)
 FRANCE_FILL, IRAQ_FILL = (38, 86, 214), (206, 42, 54)   # pastilles pleines
 FRANCE_C, IRAQ_C = (120, 170, 255), (245, 110, 110)     # textes lisibles
 GOLD = (250, 210, 70)
+CALCUL, JEU = (70, 140, 255), (245, 150, 40)            # camps VS : Team Calcul / Team Jeu
 PANEL = (12, 16, 22)
 # drapeaux (pour les petits écussons du scorebug uniquement)
 FR_STRIPES = [(0, 35, 149), (255, 255, 255), (206, 17, 38)]
@@ -370,7 +371,7 @@ def draw_pred_card(surf, fonts, p_fra=80, prog=1.0):
     _veil(surf)
     prog = max(0.0, min(1.0, prog))
     cx = W_PX // 2
-    _kicker(surf, fonts, cx - 250, 360, "IA Nº1 · LA CALCULATRICE", GOLD)
+    _kicker(surf, fonts, cx - 250, 360, "TEAM CALCUL · IA Nº1", CALCUL)
     h1 = fonts["title_vs"].render("ELLE SIMULE LE TOURNOI", True, LINE)
     surf.blit(h1, (cx - h1.get_width() // 2, 430))
     sub = fonts["small"].render("classement Elo + modèle de Poisson", True, (175, 195, 210))
@@ -419,7 +420,7 @@ def draw_lineup_card(surf, fonts, reveal=1.0):
     _veil(surf)
     reveal = max(0.0, min(1.0, reveal))
     cx = W_PX // 2
-    _kicker(surf, fonts, cx - 210, 250, "IA Nº2 · LA JOUEUSE", GOLD)
+    _kicker(surf, fonts, cx - 210, 250, "TEAM JEU · IA Nº2", JEU)
     h1 = fonts["title_vs"].render("ELLE JOUE LE MATCH", True, LINE)
     surf.blit(h1, (cx - h1.get_width() // 2, 320))
     sub = fonts["small"].render("quatre réseaux, vraies notes EA FC 26", True, (175, 195, 210))
@@ -523,8 +524,8 @@ def draw_end_card(surf, fonts, score, names, poss, vmax, prog=1.0):
     if prog > 0.70:
         q = fonts["title_vs"].render("QUELLE IA A RAISON ?", True, GOLD)
         surf.blit(q, (cx - q.get_width() // 2, 1000))
-        camps = [("CELLE QUI CALCULE", FRANCE_FILL, FRANCE_C),
-                 ("CELLE QUI JOUE", IRAQ_FILL, IRAQ_C)]
+        camps = [("TEAM CALCUL", CALCUL, (150, 190, 255)),
+                 ("TEAM JEU", JEU, (255, 200, 150))]
         cw, gap = 420, 30
         x0 = cx - (cw * 2 + gap) // 2
         for k, (lbl, fill, acc) in enumerate(camps):
@@ -564,6 +565,26 @@ def draw_zero_overlay(surf, fonts, pulse=1.0):
     sub = fonts["title_vs"].render("BUT POUR L'IRAK", True, LINE)
     surf.blit(sub, (cx - sub.get_width() // 2, zy + z.get_height() + 10))
     draw_lower_third(surf, fonts, "L'IRAK N'A JAMAIS MARQUÉ CONTRE LA FRANCE", accent=IRAQ_FILL)
+
+
+def draw_vote_prime(surf, fonts, pulse=1.0):
+    """Amorce de vote PRÉCOCE (pendant l'IA2) : plante 'TEAM CALCUL vs TEAM JEU'
+    dans la zone basse de la carte (sans couvrir le contenu ni le sous-titre)."""
+    pulse = max(0.0, min(1.0, pulse))
+    cx, y = W_PX // 2, 980
+    _text_shadow(surf, fonts["title_vs"], "QUI A RAISON ?", GOLD, cx, y)
+    camps = [("TEAM CALCUL", CALCUL), ("TEAM JEU", JEU)]
+    cw, gap = 380, 28
+    x0 = cx - (cw * 2 + gap) // 2
+    for k, (lbl, fill) in enumerate(camps):
+        rx = x0 + k * (cw + gap)
+        dy = int(4 * math.sin(pulse * math.pi * 2 + k * math.pi))   # léger flottement alterné
+        _round_rect(surf, (rx, y + 60 + dy, cw, 86), (*fill, 240), radius=16)
+        _round_rect(surf, (rx, y + 60 + dy, cw, 86), (255, 255, 255), radius=16, width=2)
+        t = fonts["label"].render(lbl, True, (255, 255, 255))
+        surf.blit(t, (rx + cw // 2 - t.get_width() // 2, y + 60 + dy + 43 - t.get_height() // 2))
+    vt = fonts["small"].render("vote en commentaire", True, (210, 220, 230))
+    surf.blit(vt, (cx - vt.get_width() // 2, y + 160))
 
 
 def draw_kickoff_overlay(surf, fonts, pulse=1.0):

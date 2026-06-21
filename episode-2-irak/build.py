@@ -50,7 +50,7 @@ CAPTIONS = {
     "ia1":   ["Une IA qui calcule", "Verdict : la France gagne à 80%"],
     "ia2":   ["L'autre IA joue vraiment", "Avec les vraies notes du jeu",
               "Mbappé est une fusée"],
-    "match": ["Le match commence", "Mbappé fonce, personne ne suit", "Encore lui",
+    "match": ["Le match commence", "Mbappé fonce, personne ne suit",
               "Maignan reste infranchissable", "L'Irak a le ballon mais ne marque pas"],
     "twist": ["69% du ballon pour l'Irak", "Et zéro but",
               "Avoir le ballon ne suffit pas"],
@@ -186,6 +186,7 @@ def main():
     montage_score = [0, 0]
     match_saves = [[0, 0], [0, 0]]
     match_vmax = [0.0, 0.0]
+    sfx_events = []                                          # (t_secondes, nom) pour studio.sfx
 
     def acc(stream):
         for sd in (0, 1):
@@ -216,9 +217,9 @@ def main():
                        ghosts=stream.ghosts(), clock=clock_str(n[0]), accent=accent)
                 save()
 
-        def card_fill(stream, target, card_fn, score=None, fill_frac=0.55, phrases=None):
+        def card_fill(stream, target, card_fn, score=None, fill_frac=0.55, phrases=None, extra=None):
             """card_fn(prog) reçoit l'avancement 0->1 (terminé à fill_frac du beat).
-            score = liste figée pour le scorebug ; phrases = sous-titres synchronisés."""
+            extra(frac_beat) = surcouche optionnelle (ex. amorce de vote en fin de beat)."""
             start = n[0]
             span = max(1, target - start)
             while n[0] < target:
@@ -227,6 +228,8 @@ def main():
                 R.draw(surf, st, score, fonts, "", NAMES, ghosts=stream.ghosts(),
                        clock=clock_str(n[0]) if score is not None else None)
                 card_fn(prog)
+                if extra:
+                    extra((n[0] - start) / span)
                 if phrases:                                    # sous-titre par-dessus la carte
                     R.draw_subtitle(surf, fonts, cur_sub(phrases, start, span, n[0]))
                 save()
@@ -271,6 +274,7 @@ def main():
             minute = lambda: min(90.0, 90.0 * (n[0] - mstart) / mspan)
             capf = lambda: cur_sub(phrases, mstart, mspan, n[0])
             # --- COUP D'ENVOI : ballon au rond central, score remis à 0-0 ---
+            sfx_events.append((mstart / FPS, "whistle"))
             montage_score[:] = [0, 0]
             ko = Stream(env, models, seed0=480)
             while n[0] < mstart + kick_f:
@@ -310,6 +314,7 @@ def main():
                 save()
             acc(tail)
             # --- COUP DE SIFFLET FINAL : 90', score final, timeline pleine ---
+            sfx_events.append((n[0] / FPS, "whistle_long"))
             ft = Stream(env, models, seed0=960)
             while n[0] < target:
                 st, _ = ft.step()
@@ -347,16 +352,20 @@ def main():
             R.draw(surf, st, None, fonts, "Deux IA le confirment", NAMES, ghosts=amb.ghosts())
             save()
 
-        # ---- 2) IA Nº1 : la calculatrice (barre qui se remplit 0 -> 80%) ----
+        # ---- 2) IA Nº1 : TEAM CALCUL (barre qui se remplit 0 -> 80%) ----
+        sfx_events.append((n[0] / FPS, "whoosh"))
         s1 = Stream(env, models, seed0=500); s1.score = list(montage_score)
         card_fill(s1, n[0] + seg("ia1"), lambda p: R.draw_pred_card(surf, fonts, PRED_FRA, prog=p),
                   phrases=CAPTIONS["ia1"])
         acc(s1)
 
-        # ---- 3) IA Nº2 : la joueuse (révélation des notes en cascade) ----
+        # ---- 3) IA Nº2 : TEAM JEU (notes en cascade + amorce de vote précoce) ----
+        sfx_events.append((n[0] / FPS, "whoosh"))
         s2 = Stream(env, models, seed0=600); s2.score = list(montage_score)
         card_fill(s2, n[0] + seg("ia2"), lambda p: R.draw_lineup_card(surf, fonts, reveal=p),
-                  fill_frac=0.5, phrases=CAPTIONS["ia2"])
+                  fill_frac=0.5, phrases=CAPTIONS["ia2"],
+                  extra=lambda fr: R.draw_vote_prime(surf, fonts,
+                        pulse=(n[0] % int(0.9 * FPS)) / (0.9 * FPS)) if fr > 0.55 else None)
         acc(s2)
 
         # ---- 4) MATCH : highlights (buts + arrêts) ----
@@ -371,6 +380,7 @@ def main():
         run_match(duel, n[0] + seg("match"), CAPTIONS["match"])
 
         # ---- 5) TWIST : barre possession 0->69% qui gonfle, le ZÉRO reste fixe ----
+        sfx_events.append((n[0] / FPS, "whoosh"))
         s3 = Stream(env, models, seed0=700); s3.score = list(montage_score)
         twist_t = n[0] + seg("twist"); t_start = n[0]; t_span = max(1, twist_t - t_start)
         while n[0] < twist_t:
@@ -408,7 +418,7 @@ def main():
         # ---- audio (voix + musique duckée) + EXPORT multi-plateforme via studio ----
         order = ["hook", "ia1", "ia2", "match", "twist", "cta"]
         mtg = studio.Montage(VOICE, size=(W, H), fps=FPS, workdir=tmp)
-        audio = mtg.assemble_audio(order, music_make=music.make)
+        audio = mtg.assemble_audio(order, music_make=music.make, sfx=sfx_events)
         meta = dict(
             title="Deux IA prédisent France-Irak. Même verdict.",
             description=(

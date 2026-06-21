@@ -34,24 +34,21 @@ SEGMENTS = [
     ("ia2",
      "La seconde ne calcule pas, elle joue. "
      "Quatre réseaux, avec les vraies notes du jeu. "
-     "Mbappé est une fusée, l'Irak reste loin derrière."),
+     "Mbappé est une fusée."),
 
     ("match",
      "Le match commence. "
      "Mbappé fonce, personne ne le rattrape. "
-     "Encore lui. "
      "En face, Maignan reste infranchissable. "
      "L'Irak a le ballon, mais ne marque pas."),
 
     ("twist",
      "Soixante-neuf pour cent du ballon pour l'Irak. "
      "Et zéro but. "
-     "Les deux intelligences sont d'accord. "
      "Avoir le ballon ne suffit pas."),
 
     ("cta",
      "Une calcule, l'autre joue. "
-     "Les deux disent non. "
      "Et vous, laquelle a raison ? "
      "Celle qui calcule, ou celle qui joue ?"),
 ]
