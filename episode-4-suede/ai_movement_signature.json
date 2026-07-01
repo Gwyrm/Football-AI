@@ -1,0 +1,56 @@
+{
+  "robot_ep2": {
+    "top_speed_p999_ms": 9.28,
+    "pace_share_pct": {
+      "marche": 17.7,
+      "jogging": 26.4,
+      "course": 25.1,
+      "course_rapide": 23.2,
+      "sprint": 7.6
+    },
+    "accel_p95_ms2": 23.77,
+    "accel_p999_ms2": 38.63,
+    "turn_rate_p95_deg_per_s": {
+      "v0_2": 3542.1,
+      "v2_4": 551.9,
+      "v4_6": 275.9,
+      "v6plus": 173.3
+    }
+  },
+  "humain_ep3": {
+    "top_speed_p999_ms": 8.47,
+    "pace_share_pct": {
+      "marche": 43.6,
+      "jogging": 26.7,
+      "course": 15.7,
+      "course_rapide": 12.0,
+      "sprint": 2.1
+    },
+    "accel_p95_ms2": 19.09,
+    "accel_p999_ms2": 31.34,
+    "turn_rate_p95_deg_per_s": {
+      "v0_2": 1741.9,
+      "v2_4": 289.5,
+      "v4_6": 127.5,
+      "v6plus": 44.1
+    }
+  },
+  "reel_metrica": {
+    "top_speed_p999_ms": 7.8,
+    "pace_share_pct": {
+      "marche": 68.8,
+      "jogging": 23.9,
+      "course": 5.5,
+      "course_rapide": 1.4,
+      "sprint": 0.3
+    },
+    "accel_p95_ms2": 2.01,
+    "accel_p999_ms2": 14.93,
+    "turn_rate_p95_deg_per_s": {
+      "v0_2": 185.7,
+      "v2_4": 53.0,
+      "v4_6": 36.5,
+      "v6plus": 34.2
+    }
+  }
+}
