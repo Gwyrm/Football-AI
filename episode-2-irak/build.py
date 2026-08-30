@@ -30,7 +30,7 @@ import pygame
 from stable_baselines3 import PPO
 
 import sys as _sys
-_sys.path.insert(0, os.path.expanduser("~/Projets/tiktok-ia-playbook"))
+_sys.path.insert(0, os.path.expanduser("~/Projets/videos/tiktok-ia-playbook"))
 import studio
 from studio import music                      # lit musical partagé
 

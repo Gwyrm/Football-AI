@@ -23,7 +23,7 @@ import pygame.gfxdraw as gfx
 import env as E
 
 import sys as _sys
-_sys.path.insert(0, os.path.expanduser("~/Projets/tiktok-ia-playbook"))
+_sys.path.insert(0, os.path.expanduser("~/Projets/videos/tiktok-ia-playbook"))
 from studio import overlays as O, scene          # moteur d'habillage partagé
 
 W_PX, H_PX, FPS = 1080, 1920, 30

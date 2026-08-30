@@ -53,8 +53,8 @@ python train.py                           # entraîne les 4 cerveaux (~12 min, C
 python analyze.py --episodes 300          # profil du match + chiffres RÉELS du hook
 python render.py --smoke                  # aperçu rapide du nouveau style
 # voix off (XTTS, speaker « Damien Black ») :
-COQUI_TOS_AGREED=1 ~/Projets/AI-Dream/.venv/bin/python \
-    ~/Projets/tiktok-ia-playbook/tts.py --config voiceover.py --out runs/voice_match --force
+COQUI_TOS_AGREED=1 ~/Projets/videos/AI-Dream/.venv/bin/python \
+    ~/Projets/videos/tiktok-ia-playbook/tts.py --config voiceover.py --out runs/voice_match --force
 python build.py                           # monte la vidéo finale -> runs/final_match.mp4
 ```
 

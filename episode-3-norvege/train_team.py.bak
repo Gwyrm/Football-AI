@@ -1,0 +1,92 @@
+"""Curriculum multi-rôle pour TeamEnv — 3 cerveaux PARTAGÉS (ATT / DEF / GK).
+
+On entraîne un rôle à la fois (les autres = policies figées / scriptées) ; chaque
+cerveau est partagé par tous les joueurs de ce rôle ET par les deux équipes (obs
+miroir). Curriculum proche du 2v2 :
+
+  Phase 1  ATT : marquer contre défense + gardiens scriptés.
+  Phase 2  DEF : défendre contre les ATT entraînés.
+  Phase 3  GK  : parer contre ATT+DEF entraînés.
+  Phase 4  co-entraînement alterné (ATT vs DEF/GK, puis DEF vs ATT/GK).
+
+    python train_team.py --formation 3v3         # ~quelques min CPU
+    python train_team.py --formation 3v3 --smoke  # pipeline only
+"""
+from __future__ import annotations
+
+import argparse
+import os
+
+from stable_baselines3 import PPO
+from stable_baselines3.common.vec_env import DummyVecEnv, VecMonitor
+
+from team_env import TeamEnv
+
+RUNS = os.path.join(os.path.dirname(__file__), "runs_team")
+
+
+def make(formation, role, inst=0, side=0, seed=0):
+    env = TeamEnv(formation=formation, learn=(role, inst), learn_side=side, seed=seed)
+    return env, VecMonitor(DummyVecEnv([lambda: env]))
+
+
+def ppo(env, seed):
+    return PPO("MlpPolicy", env, verbose=0, seed=seed, n_steps=2048, batch_size=256,
+               n_epochs=10, gamma=0.995, gae_lambda=0.95, ent_coef=0.01,
+               learning_rate=3e-4, clip_range=0.2,
+               policy_kwargs=dict(net_arch=[128, 128]), device="cpu")
+
+
+def set_all(env, att, deff, gk):
+    env.set_policy("att", att)
+    env.set_policy("def", deff)
+    env.set_policy("gk", gk)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--formation", default="3v3")
+    ap.add_argument("--att", type=int, default=70_000)
+    ap.add_argument("--deff", type=int, default=70_000)
+    ap.add_argument("--gk", type=int, default=45_000)
+    ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--round", type=int, default=45_000)
+    ap.add_argument("--smoke", action="store_true")
+    args = ap.parse_args()
+    if args.smoke:
+        args.att = args.deff = args.gk = args.round = 4_000
+        args.rounds = 1
+    os.makedirs(RUNS, exist_ok=True)
+    F = args.formation
+
+    e_att, ve_att = make(F, "att", seed=0)
+    e_def, ve_def = make(F, "def", seed=1)
+    e_gk, ve_gk = make(F, "gk", seed=2)
+    ATT, DEF, GK = ppo(ve_att, 10), ppo(ve_def, 11), ppo(ve_gk, 12)
+
+    print(f"=== phase 1 : attaquants ({args.att:,}) ===")
+    set_all(e_att, "script", "script", "script")
+    ATT.learn(args.att)
+
+    print(f"=== phase 2 : défenseurs ({args.deff:,}) ===")
+    set_all(e_def, ATT, "script", "script")
+    DEF.learn(args.deff)
+
+    print(f"=== phase 3 : gardiens ({args.gk:,}) ===")
+    set_all(e_gk, ATT, DEF, "script")
+    GK.learn(args.gk)
+
+    for r in range(args.rounds):
+        print(f"=== phase 4 round {r + 1}/{args.rounds} ===")
+        set_all(e_att, ATT, DEF, GK)
+        ATT.learn(args.round, reset_num_timesteps=False)
+        set_all(e_def, ATT, DEF, GK)
+        DEF.learn(args.round, reset_num_timesteps=False)
+
+    for m, n in ((ATT, "ppo_att"), (DEF, "ppo_def"), (GK, "ppo_gk")):
+        m.save(os.path.join(RUNS, n))
+    print("Saved runs_team/ppo_att|def|gk.zip")
+
+
+if __name__ == "__main__":
+    main()

@@ -6,3 +6,15 @@ venv/
 # modèles, audio et vidéos (régénérables) — un runs/ par épisode
 runs/
 **/runs/
+
+# --- regles communes aux projets video ---
+# Python
+*.pyo
+
+# macOS
+
+# sorties generees (rendus, audio, logs) — ni les modeles ni les figures
+runs/**/*.mp4
+runs/**/*.wav
+runs/**/*.log
+runs/**/*.zip

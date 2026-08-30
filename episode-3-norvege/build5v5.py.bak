@@ -1,0 +1,427 @@
+"""Montage du Short 5v5 (Football-AI ep3) via la lib `studio`.
+
+Storyboard : hook → vrai foot (11v11 Metrica) → problème (bouchon) → recette
+→ résultat → CTA. Frames de gameplay rendues ici, habillage/voix/musique/export
+par studio. Voix off requise dans runs_team/voice_5v5/ (voir voiceover5v5.py).
+
+    python build5v5.py
+-> runs/final_5v5_tiktok.mp4 + runs/final_5v5_youtube_shorts.mp4 (+ metadata json)
+"""
+from __future__ import annotations
+
+import os
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+import sys as _sys
+import tempfile
+import wave
+
+import numpy as np
+import pygame
+from stable_baselines3 import PPO
+
+_sys.path.insert(0, os.path.expanduser("~/Projets/tiktok-ia-playbook"))
+import studio  # noqa: F401
+from studio import music, overlays as O, scene
+from studio.montage import Montage
+from studio.captions import by_words, current
+
+from env import L, W, GOAL_H
+from team_env import TeamEnv, SQUADS
+from analyze_tracking import read_metrica_tracking, player_columns, DATA_DIR
+
+FPS, WPX, HPX = 30, 1080, 1920
+MATCH_SEC = 13.0                  # le beat match dépasse sa voix (horloge 0'→90' + plusieurs buts)
+HERE = os.path.dirname(__file__)
+RUNS = os.path.join(HERE, "runs_team")
+VOICE = os.path.join(RUNS, "voice_5v5")
+OUT = os.path.join(HERE, "runs")
+
+FRA, NOR, GKC, BALLC = (46, 92, 216), (210, 52, 60), (245, 205, 70), (250, 250, 248)
+PANEL, LINEC, ACC = (10, 14, 20), (228, 238, 232), (250, 210, 70)
+PITCH_TOP, PITCH_H = 250, 1380
+
+CAPTIONS = {
+    "hook":     ["Une vraie tactique d'équipe,", "apprise toute seule ?"],
+    "reel":     ["Un vrai match. Vraies données.", "Chacun garde sa zone."],
+    "probleme": ["Mes premières IA :", "toutes au ballon, virages de robot."],
+    "recette":  ["J'ai mesuré le vrai mouvement.", "Puis : un rôle, une zone par IA."],
+    "match":    ["France contre Norvège", "avec les vraies stats des joueurs."],
+    "cta":      ["Des humains, ou des machines ?", "À toi de juger."],
+}
+ORDER = ["hook", "reel", "probleme", "recette", "match", "cta"]
+
+
+def wav_sec(name):
+    with wave.open(os.path.join(VOICE, name + ".wav")) as w:
+        return w.getnframes() / w.getframerate()
+
+
+def ensure_duration(name, sec):
+    """Allonge un wav de voix avec du silence jusqu'à `sec` (idempotent) — beat plus long que la voix."""
+    p = os.path.join(VOICE, name + ".wav")
+    with wave.open(p, "rb") as r:
+        params = r.getparams()
+        data = r.readframes(r.getnframes())
+    if params.nframes / params.framerate >= sec - 0.05:
+        return
+    add = int(sec * params.framerate) - params.nframes
+    with wave.open(p, "wb") as w:
+        w.setparams(params)
+        w.writeframes(data + b"\x00" * (add * params.sampwidth * params.nchannels))
+
+
+# ----------------------------------------------------------------- rendu
+def pitch_rect(Lx, Wy):
+    w = int(PITCH_H * Wy / Lx)
+    return pygame.Rect((WPX - w) // 2, PITCH_TOP, w, PITCH_H)
+
+
+def to_screen(p, Lx, Wy, rect):
+    return (rect.x + float(p[1]) / Wy * rect.w, rect.y + float(p[0]) / Lx * rect.h)
+
+
+def draw_pitch(surf, rect, mouth_frac):
+    seg_h = rect.h // 12
+    for i in range(12):
+        c = (28, 115, 52) if i % 2 == 0 else (33, 125, 58)
+        pygame.draw.rect(surf, c, (rect.x, rect.y + i * seg_h, rect.w, seg_h + 1))
+    pygame.draw.rect(surf, LINEC, rect, 3)
+    pygame.draw.line(surf, LINEC, (rect.x, rect.y + rect.h // 2),
+                     (rect.x + rect.w, rect.y + rect.h // 2), 2)
+    pygame.draw.circle(surf, LINEC, (rect.x + rect.w // 2, rect.y + rect.h // 2),
+                       int(rect.w * 0.16), 2)
+    gw = mouth_frac * rect.w
+    for gy in (rect.y, rect.y + rect.h):
+        pygame.draw.line(surf, LINEC, (rect.x + rect.w / 2 - gw / 2, gy),
+                         (rect.x + rect.w / 2 + gw / 2, gy), 8)
+
+
+def _trail(surf, pts, color):
+    for j in range(1, len(pts)):
+        pygame.draw.line(surf, color, pts[j - 1], pts[j], max(1, int(5 * j / len(pts))))
+
+
+def _role_marker(surf, x, y, color, role, r):
+    """Pastille + marqueur de rôle : att = point central, def = anneau, gk = anneau or."""
+    pygame.draw.circle(surf, color, (int(x), int(y)), r)
+    pygame.draw.circle(surf, GKC if role == "gk" else (255, 255, 255), (int(x), int(y)), r, 3)
+    if role == "att":
+        pygame.draw.circle(surf, (255, 255, 255), (int(x), int(y)), 4)
+
+
+def draw_zones(surf, env, rect):
+    """Halos translucides aux ancrages de zone — montre 'chacun tient sa place'."""
+    rad = int(rect.w * 0.20)
+    for s, color in ((0, FRA), (1, NOR)):
+        for i in range(env.n):
+            if env.roles[i] == "gk":
+                continue
+            ax, ay = to_screen(env._anchor(s, i), L, W, rect)
+            halo = pygame.Surface((rad * 2, rad * 2), pygame.SRCALPHA)
+            pygame.draw.circle(halo, (*color, 34), (rad, rad), rad)
+            pygame.draw.circle(halo, (*color, 95), (rad, rad), rad, 2)
+            surf.blit(halo, (int(ax) - rad, int(ay) - rad))
+
+
+def draw_legend(surf, fonts):
+    """Légende des 3 rôles (explique les marqueurs)."""
+    x, y, f = 56, 206, fonts["leg"]
+    for label, role in (("attaquant", "att"), ("défenseur", "def"), ("gardien", "gk")):
+        _role_marker(surf, x + 15, y, (120, 124, 134) if role == "gk" else FRA, role, 14)
+        t = f.render(label, True, LINEC)
+        surf.blit(t, (x + 38, y - 17))
+        x += 38 + t.get_width() + 40
+
+
+def draw_team_frame(surf, frames, k, roles, n, trail=14, zones_env=None):
+    rect = pitch_rect(L, W)
+    draw_pitch(surf, rect, GOAL_H / W)
+    if zones_env is not None:
+        draw_zones(surf, zones_env, rect)
+    hist = frames[max(0, k - trail):k + 1]
+    for s, color in ((0, FRA), (1, NOR)):
+        for i in range(n):
+            if roles[i] != "gk":
+                _trail(surf, [to_screen(f[0][s][i], L, W, rect) for f in hist], color)
+            x, y = to_screen(frames[k][0][s][i], L, W, rect)
+            _role_marker(surf, x, y, color, roles[i], 11 if roles[i] == "gk" else 14)
+    bx, by = to_screen(frames[k][1], L, W, rect)
+    pygame.draw.circle(surf, BALLC, (int(bx), int(by)), 7)
+
+
+def draw_real_frame(surf, frames, k, trail=12):
+    rect = pitch_rect(105.0, 68.0)
+    draw_pitch(surf, rect, 0.12)
+    hist = frames[max(0, k - trail):k + 1]
+    for team, color in (("home", FRA), ("away", NOR)):
+        for pi in range(len(frames[k][team])):
+            pts = [to_screen(f[team][pi], 1.0, 1.0, rect) for f in hist
+                   if np.isfinite(f[team][pi][0])]
+            _trail(surf, pts, color)
+            p = frames[k][team][pi]
+            if np.isfinite(p[0]):
+                x, y = to_screen(p, 1.0, 1.0, rect)
+                pygame.draw.circle(surf, color, (int(x), int(y)), 11)
+                pygame.draw.circle(surf, (255, 255, 255), (int(x), int(y)), 11, 2)
+    b = frames[k]["ball"]
+    if np.isfinite(b[0]):
+        x, y = to_screen(b, 1.0, 1.0, rect)
+        pygame.draw.circle(surf, BALLC, (int(x), int(y)), 7)
+
+
+# ------------------------------------------------------------- providers
+class TeamSource:
+    """Flux continu de frames 5v5 (concatène des épisodes), IA ou bouchon."""
+
+    def __init__(self, inertia, chase, seed0=7000):
+        self.env = TeamEnv(formation="5v5", learn=("att", 0), learn_side=0, seed=7)
+        self.env.inertia = inertia
+        self.chase = chase
+        if chase:
+            for r in ("att", "def", "gk"):
+                self.env.set_policy(r, "chase")
+            self.drive = None
+        else:
+            self.drive = PPO.load(os.path.join(RUNS, "ppo_att"), device="cpu")
+            self.env.set_policy("att", self.drive)
+            self.env.set_policy("def", PPO.load(os.path.join(RUNS, "ppo_def"), device="cpu"))
+            self.env.set_policy("gk", PPO.load(os.path.join(RUNS, "ppo_gk"), device="cpu"))
+        self.seed, self.buf = seed0, []
+        self.roles, self.n = self.env.roles, self.env.n
+
+    def _episode(self):
+        obs, _ = self.env.reset(seed=self.seed)
+        self.seed += 1
+        fr, done, scored = [], False, False
+        while not done:
+            a = (self.env._script("chase", 0, self.env.learn_idx) if self.chase
+                 else self.drive.predict(obs, deterministic=True)[0])
+            obs, _, term, trunc, info = self.env.step(a)
+            fr.append(({s: [self.env.pos[s][i].copy() for i in range(self.env.n)]
+                        for s in (0, 1)}, self.env.ball.copy()))
+            scored = scored or ("goal" in info)
+            done = term or trunc
+        return fr, scored
+
+    def take(self, n):
+        while len(self.buf) < n:
+            self.buf += self._episode()[0]
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def goal_clip(self, n, tries=30):
+        """Un épisode qui finit sur un but (hook accrocheur)."""
+        for _ in range(tries):
+            fr, scored = self._episode()
+            if scored and len(fr) >= 20:
+                return fr[-n:] if len(fr) >= n else fr
+        return None
+
+
+def real_frames(n):
+    g = DATA_DIR / "Sample_Game_1"
+    home = read_metrica_tracking(g / "Sample_Game_1_RawTrackingData_Home_Team.csv", "Home")
+    away = read_metrica_tracking(g / "Sample_Game_1_RawTrackingData_Away_Team.csv", "Away")
+    hp, ap = player_columns(home, "Home"), player_columns(away, "Away")
+    bx, by = home["ball_x"].to_numpy(float), home["ball_y"].to_numpy(float)
+    spd = np.hypot(np.diff(bx, prepend=bx[0]) * 105, np.diff(by, prepend=by[0]) * 68)
+    best, bi = -1, 1000
+    for i in range(1000, len(bx) - n, 50):
+        if np.isfinite(bx[i:i + n]).all() and np.nanmean(spd[i:i + n]) > best:
+            best, bi = np.nanmean(spd[i:i + n]), i
+    frames = []
+    for k in range(bi, bi + n):
+        frames.append({
+            "home": [np.array([home[f"{p}_x"][k], home[f"{p}_y"][k]]) for p in hp],
+            "away": [np.array([away[f"{p}_x"][k], away[f"{p}_y"][k]]) for p in ap],
+            "ball": np.array([bx[k], by[k]]),
+        })
+    return frames
+
+
+class MatchSource:
+    """Match France vs Norvège avec les VRAIES stats EA, score cumulé par frame."""
+
+    def __init__(self, seed0=5000):
+        self.env = TeamEnv("5v5", learn=("att", 0), learn_side=0, seed=7,
+                           squads=[SQUADS["France"], SQUADS["Norvège"]])
+        self.drive = PPO.load(os.path.join(RUNS, "ppo_att"), device="cpu")
+        self.env.set_policy("att", self.drive)
+        self.env.set_policy("def", PPO.load(os.path.join(RUNS, "ppo_def"), device="cpu"))
+        self.env.set_policy("gk", PPO.load(os.path.join(RUNS, "ppo_gk"), device="cpu"))
+        self.roles, self.n = self.env.roles, self.env.n
+        self.score, self.seed = [0, 0], seed0
+
+    def take(self, n, lead=72, celebrate=14):
+        """Résumé de match : enchaîne UNIQUEMENT des actions qui finissent sur but,
+        le score monte à chaque fois + courte célébration (le reste est 'sauté')."""
+        frames = []
+        while len(frames) < n:
+            obs, _ = self.env.reset(seed=self.seed)
+            self.seed += 1
+            ep, scorer, done = [], None, False
+            while not done:
+                a, _ = self.drive.predict(obs, deterministic=True)
+                obs, _, term, trunc, info = self.env.step(a)
+                ep.append(({s: [self.env.pos[s][i].copy() for i in range(self.env.n)]
+                            for s in (0, 1)}, self.env.ball.copy()))
+                if "goal" in info:
+                    scorer = info["goal"]
+                done = term or trunc
+            if scorer is None:
+                continue                                  # on saute les actions sans but
+            for pos, ball in ep[-lead:]:                  # la montée vers le but
+                frames.append((pos, ball, tuple(self.score)))
+            self.score[scorer] += 1
+            for _ in range(celebrate):                    # célébration (nouveau score)
+                frames.append((ep[-1][0], ep[-1][1], tuple(self.score)))
+        return frames[:n]
+
+
+def draw_scorebug(surf, fonts, score, minute):
+    w, h = 600, 92
+    x, y = (WPX - w) // 2, 96
+    bar = pygame.Surface((w, h), pygame.SRCALPHA)
+    bar.fill((10, 14, 20, 235))
+    pygame.draw.rect(bar, (*ACC, 255), (0, 0, w, h), 3, border_radius=16)
+    surf.blit(bar, (x, y))
+    fra = fonts["score"].render("FRANCE", True, FRA)
+    nor = fonts["score"].render("NORVÈGE", True, NOR)
+    sc = fonts["scoreN"].render(f"{score[0]}  -  {score[1]}", True, (255, 255, 255))
+    cy = y + h // 2
+    surf.blit(fra, (x + 26, cy - fra.get_height() // 2))
+    surf.blit(sc, (x + w // 2 - sc.get_width() // 2, cy - sc.get_height() // 2))
+    surf.blit(nor, (x + w - 26 - nor.get_width(), cy - nor.get_height() // 2))
+    chip = fonts["leg"].render(f"{minute}'", True, (15, 18, 22))
+    cw = chip.get_width() + 30
+    pygame.draw.rect(surf, ACC, (WPX // 2 - cw // 2, y + h - 6, cw, 40), border_radius=11)
+    surf.blit(chip, (WPX // 2 - chip.get_width() // 2, y + h - 1))
+
+
+def draw_goal_flash(surf, fonts):
+    O.text_shadow(surf, fonts["title"], "BUT !", (250, 210, 70), WPX // 2, HPX // 2 - 30)
+
+
+# --------------------------------------------------------------- cartes
+def result_card(surf, fonts, prog):
+    if prog < 0.08:
+        return
+    w, h = 900, 286
+    card = pygame.Surface((w, h), pygame.SRCALPHA)
+    a = int(225 * min(1, prog * 3))
+    card.fill((10, 14, 20, a))
+    pygame.draw.rect(card, (*ACC, a), (0, 0, w, h), 4, border_radius=22)
+    for i, t in enumerate(["56% des matchs avec but", "possession  51 / 49", "zéro bouchon"]):
+        card.blit(fonts["card"].render(t, True, LINEC), (44, 28 + i * 74))
+    surf.blit(card, ((WPX - w) // 2, 770))
+
+
+def caption(surf, fonts, name, t_local):
+    sched = by_words(CAPTIONS[name], wav_sec(name))
+    txt = current(sched, t_local)
+    if txt:
+        O.subtitle(surf, fonts["cap"], txt, LINEC, ACC, PANEL, bottom_margin=170)
+
+
+# ----------------------------------------------------------------- main
+def main():
+    pygame.init()
+    pygame.font.init()
+    IMP = "/System/Library/Fonts/Supplemental/Impact.ttf"
+    ARI = "/System/Library/Fonts/Supplemental/Arial Bold.ttf"
+    fonts = {"title": pygame.font.Font(IMP, 96), "cap": pygame.font.Font(ARI, 46),
+             "card": pygame.font.Font(ARI, 44), "tag": pygame.font.Font(IMP, 60),
+             "leg": pygame.font.Font(ARI, 30), "score": pygame.font.Font(ARI, 33),
+             "scoreN": pygame.font.Font(IMP, 50)}
+
+    ai = TeamSource(inertia=True, chase=False)
+    jam = TeamSource(inertia=False, chase=True)
+    match_src = MatchSource()
+    ensure_duration("match", MATCH_SEC)        # beat match plus long que la voix (simulation 90')
+    seg = lambda nm: int(round(wav_sec(nm) * FPS))
+
+    tmp = tempfile.mkdtemp()
+    mtg = Montage(VOICE, size=(WPX, HPX), fps=FPS, workdir=tmp)
+    surf = pygame.Surface((WPX, HPX))
+
+    def header(tag, color):
+        s = fonts["tag"].render(tag, True, color)
+        O.text_shadow(surf, fonts["tag"], tag, color, WPX // 2, 120)
+
+    # pré-génère les frames de gameplay par beat
+    plan = {}
+    for nm in ORDER:
+        n = seg(nm)
+        if nm == "reel":
+            plan[nm] = ("real", real_frames(n))
+        elif nm == "probleme":
+            plan[nm] = ("jam", jam.take(n))
+        elif nm == "hook":
+            fr = ai.goal_clip(n) or ai.take(n)
+            if len(fr) < n:                       # complète AVANT (jeu continu), but à la fin
+                fr = ai.take(n - len(fr)) + fr
+            plan[nm] = ("ai", fr)
+        elif nm == "match":
+            plan[nm] = ("match", match_src.take(n))
+        else:
+            plan[nm] = ("ai", ai.take(n))
+
+    for nm in ORDER:
+        kind, frames = plan[nm]
+        target = seg(nm)                          # synchro stricte sur la voix (anti-désync)
+        if frames and len(frames) < target:
+            frames = frames + [frames[-1]] * (target - len(frames))
+        frames = frames[:target]
+        n = len(frames)
+        goal_frame = -100
+        for k in range(n):
+            surf.fill((12, 15, 19))
+            if kind == "real":
+                draw_real_frame(surf, frames, k)
+                header("LE VRAI FOOT", (235, 235, 235))
+            elif kind == "jam":
+                draw_team_frame(surf, frames, k, jam.roles, jam.n)
+                header("VERSION NAÏVE", (245, 130, 130))
+            elif kind == "match":
+                draw_team_frame(surf, frames, k, match_src.roles, match_src.n)
+            else:
+                zenv = ai.env if nm == "recette" else None
+                draw_team_frame(surf, frames, k, ai.roles, ai.n, zones_env=zenv)
+                if nm == "hook":
+                    header("5 contre 5 — 100% IA", ACC)
+                elif nm == "recette":
+                    header("UN RÔLE, UNE ZONE", ACC)
+            scene.cinematic(surf, grain_amt=10)
+            if kind == "match":
+                if k > 0 and frames[k][2] != frames[k - 1][2]:
+                    goal_frame = k
+                draw_scorebug(surf, fonts, frames[k][2], int(90 * k / max(1, n - 1)))
+                if k - goal_frame < 16:
+                    draw_goal_flash(surf, fonts)
+            if nm == "recette":
+                draw_legend(surf, fonts)
+            caption(surf, fonts, nm, k / FPS)
+            mtg.save(surf)
+
+    print("frames prêtes — assemblage audio + export…")
+    t = 0.0
+    sfx = []
+    for nm in ORDER:
+        if nm in ("hook", "match"):
+            sfx.append((t, "whoosh"))
+        t += wav_sec(nm)
+    audio = mtg.assemble_audio(ORDER, music_make=music.make, sfx=sfx)
+    meta = dict(
+        title="Des IA jouent France–Norvège en 5 contre 5 (Mbappé vs Haaland)",
+        description="Des réseaux de neurones apprennent à jouer un 5 contre 5 — attaque, "
+                    "défense, gardien — avec l'inertie de vrais joueurs et les vraies stats EA. "
+                    "France contre Norvège, Mbappé face à Haaland. Aucun geste codé : tout est appris.",
+        hashtags=["IA", "football", "FranceNorvege", "Mbappe", "Haaland", "5v5"],
+        hook="Et si une IA apprenait à jouer au foot en équipe ?",
+    )
+    outs = mtg.export(["tiktok", "youtube_shorts"], audio, OUT, name="final_5v5", metadata=meta)
+    print("Exporté :", outs)
+
+
+if __name__ == "__main__":
+    main()

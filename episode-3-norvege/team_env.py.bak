@@ -1,0 +1,450 @@
+"""Env générique NvN (3v3 / 5v5) — réutilise la physique d'inertie du 2v2.
+
+Formation = liste de rôles + ancrages de zone (repère canonique côté 0, qui
+attaque vers +x). Trois TYPES de rôle : `gk` (1D), `def`, `att` (2D). On entraîne
+UN joueur à la fois (`learn`), les autres sont pilotés par des policies PARTAGÉES
+par rôle (figées en co-entraînement, scriptées au warmup) — donc 3 cerveaux au
+total, partagés entre les deux équipes via observation MIROIR.
+
+Anti-bouchon : chaque joueur a un ANCRAGE de zone ; règle « le plus proche du
+ballon y va, les autres tiennent leur zone » (reward + scripts). Sans ça, les N
+joueurs convergent tous sur le ballon.
+
+Smoke : `python team_env.py` (rollouts scriptés 3v3 + 5v5, vérifie buts + non-bouchon).
+"""
+from __future__ import annotations
+
+import numpy as np
+import gymnasium as gym
+from gymnasium import spaces
+
+from env import (L, W, GOAL_H, PR, BR, DT, P_ACCEL, P_FRICTION, P_MAX,
+                 B_FRICTION, KICK, VEL_REF, INERTIA, LAT_MIN, LAT_POW,
+                 GK_X, GK_SPAN, _unit, _seg_point_dist, gk_stats_to_physics, stats_to_physics)
+
+FORMATIONS = {
+    "3v3": [("gk", (0.05, 0.31)), ("def", (0.32, 0.31)), ("att", (0.62, 0.31))],
+    "5v5": [("gk", (0.05, 0.31)), ("def", (0.26, 0.20)), ("def", (0.26, 0.42)),
+            ("att", (0.55, 0.22)), ("att", (0.55, 0.40))],
+}
+
+# Effectifs France vs Norvège (notes EA approximatives), alignés sur FORMATIONS["5v5"].
+# att/def : (pace, shooting, dribbling) ; gk : (div, han, kic, ref, spd, pos).
+SQUADS = {
+    "France": [
+        ("Maignan",  "gk",  (84, 83, 85, 88, 84, 84)),
+        ("Saliba",   "def", (84, 45, 74)),
+        ("Koundé",   "def", (84, 58, 78)),
+        ("Mbappé",   "att", (97, 90, 92)),
+        ("Dembélé",  "att", (93, 79, 91)),
+    ],
+    "Norvège": [
+        ("Nyland",   "gk",  (80, 78, 73, 82, 47, 80)),
+        ("Ajer",     "def", (79, 38, 66)),
+        ("Østigård", "def", (64, 42, 60)),
+        ("Haaland",  "att", (89, 93, 81)),
+        ("Ødegaard", "att", (84, 82, 88)),
+    ],
+}
+
+K_T, K_O = 4, 5                       # vision COMPLÈTE : tous les coéquipiers + tous les adversaires
+OBS_FIELD = 4 + 4 + 2 + 2 + 1 + K_T * 4 + K_O * 4 + 2 + 4 + 1 + 1   # +bords +dist balle +possession = 57
+OBS_GK = 1 + 2 + 2 + 2 + 2                               # gk_y + ballon(pos,vel) + adv proche(pos,vel) = 9
+
+GOAL_R = 3.0                          # but d'équipe = gros reward PARTAGÉ (recherche : team reward >> individuel)
+CONCEDE_BY_ROLE = {"att": 0.4, "def": 0.8, "gk": 1.8}   # baisser les négatifs (anti-défensif) ; gardien garde un vrai signal
+TIME_PEN = 0.0005
+SHAPE, APPROACH, TOUCH, CONTROL = 1.0, 0.3, 0.02, 0.005
+POSS_R = 0.003                        # petit bonus de possession d'équipe (amorce le jeu collectif)
+ZONE_PEN = 0.04                       # rappel vers la zone quand on n'est PAS le plus proche du ballon
+GK_ALIGN = 0.7                        # gardien : s'aligner en y avec le ballon (pondéré par la dangerosité)
+GK_DRIFT = 0.02                       # gardien : revenir au centre du but quand le ballon est loin
+MAX_STEPS = 300
+
+
+class TeamEnv(gym.Env):
+    metadata = {"render_modes": []}
+
+    def __init__(self, formation="5v5", learn=("att", 0), learn_side=0, seed=0, squads=None):
+        super().__init__()
+        self.form = FORMATIONS[formation]
+        self.roles = [r for r, _ in self.form]
+        self.base0 = [np.array(b, float) for _, b in self.form]
+        self.n = len(self.form)
+        self.learn_role, inst = learn
+        self.learn_idx = [i for i, r in enumerate(self.roles) if r == self.learn_role][inst]
+        self.learn_side = learn_side
+        self.rng = np.random.default_rng(seed)
+        self.inertia = INERTIA
+        self.gk_vmax_scale = self.gk_reach_scale = 0.72   # gardiens affaiblis : l'entraînement long verrouille le jeu
+        self.policies = {}                     # role -> policy | script-name
+        dim = OBS_GK if self.learn_role == "gk" else OBS_FIELD
+        adim = 1 if self.learn_role == "gk" else 2
+        self.observation_space = spaces.Box(-3.0, 3.0, (dim,), np.float32)
+        self.action_space = spaces.Box(-1.0, 1.0, (adim,), np.float32)
+        self.squads = squads          # [équipe0, équipe1] : (nom, rôle, stats EA) alignés sur la formation
+        self._apply_phys()
+
+    def _apply_phys(self):
+        """Physique par joueur (stats EA) ; uniforme (de base) si pas de squads."""
+        self.fphys = [[(P_MAX, KICK, P_ACCEL)] * self.n for _ in (0, 1)]   # champ : (vmax, frappe, accél)
+        self.names = [[None] * self.n for _ in (0, 1)]
+        gkdef = gk_stats_to_physics(75, 75, 75, 75, 75, 75)
+        self.gkphys = [gkdef, gkdef]                                       # gardien : (vmax, allonge, accél, prise)
+        for s in (0, 1):
+            if self.squads is None:
+                continue
+            for i, (name, role, stat) in enumerate(self.squads[s]):
+                self.names[s][i] = name
+                if role == "gk":
+                    self.gkphys[s] = gk_stats_to_physics(*stat)
+                else:
+                    self.fphys[s][i] = stats_to_physics(*stat)
+        # difficulté gardien (rouvre le jeu, cf. 2v2)
+        self.gkphys = [(vm * self.gk_vmax_scale, rh * self.gk_reach_scale, ac, hd)
+                       for (vm, rh, ac, hd) in self.gkphys]
+
+    # ------------------------------------------------------------- config
+    def set_policy(self, role, policy):
+        self.policies[role] = policy
+
+    # -------------------------------------------------------------- repère
+    def _anchor(self, side, i):
+        b = self.base0[i]
+        return b if side == 0 else np.array([L - b[0], b[1]])
+
+    @staticmethod
+    def _canon(side, p):
+        return p if side == 0 else np.array([L - p[0], p[1]])
+
+    @staticmethod
+    def _canon_v(side, v):
+        return v if side == 0 else np.array([-v[0], v[1]])
+
+    def _adv_goal(self, side):
+        return np.array([L if side == 0 else 0.0, W / 2])
+
+    def _own_goal(self, side):
+        return np.array([0.0 if side == 0 else L, W / 2])
+
+    # ---------------------------------------------------------------- reset
+    def reset(self, *, seed=None, options=None):
+        if seed is not None:
+            self.rng = np.random.default_rng(seed)
+        self.t = 0
+        self.pos = [[self._anchor(s, i) + self.rng.normal(0, 0.015, 2) for i in range(self.n)]
+                    for s in (0, 1)]
+        self.vel = [[np.zeros(2) for _ in range(self.n)] for _ in (0, 1)]
+        bx = float(self.rng.uniform(0.42, 0.58)) * L
+        by = float(self.rng.uniform(0.30, 0.70)) * W
+        self.ball = np.array([bx, by])
+        self.vball = np.zeros(2)
+        self.last_side = -1
+        self._clip_all()
+        self.prev_gd = self._goaldist(self.learn_side)
+        self.prev_self = self._selfball(self.learn_side, self.learn_idx)
+        self.prev_align = abs(self.pos[self.learn_side][self.learn_idx][1] - self.ball[1])
+        return self._obs(self.learn_side, self.learn_idx), {}
+
+    # -------------------------------------------------------------- helpers
+    def _goaldist(self, side):
+        return float(np.linalg.norm(self.ball - self._adv_goal(side)))
+
+    def _owndist(self, side):
+        return float(np.linalg.norm(self.ball - self._own_goal(side)))
+
+    def _selfball(self, side, i):
+        return float(np.linalg.norm(self.ball - self.pos[side][i]))
+
+    def _closest_field(self, side):
+        best, bi = 1e9, None
+        for i in range(self.n):
+            if self.roles[i] == "gk":
+                continue
+            d = float(np.linalg.norm(self.ball - self.pos[side][i]))
+            if d < best:
+                best, bi = d, i
+        return bi
+
+    def _clip_all(self):
+        for s in (0, 1):
+            for i in range(self.n):
+                self.pos[s][i][0] = float(np.clip(self.pos[s][i][0], PR, L - PR))
+                self.pos[s][i][1] = float(np.clip(self.pos[s][i][1], PR, W - PR))
+
+    # ---------------------------------------------------------------- obs
+    def _obs(self, side, i):
+        return self._obs_gk(side, i) if self.roles[i] == "gk" else self._obs_field(side, i)
+
+    def _obs_field(self, side, i):
+        me = self.pos[side][i]
+        mc, vmc = self._canon(side, me), self._canon_v(side, self.vel[side][i])
+        ball_c = self._canon(side, self.ball)
+        vball_c = self._canon_v(side, self.vball)
+        ag = np.array([L, W / 2]); og = np.array([0.0, W / 2])     # canonique : attaque +x
+        nrm = np.array([L, W])
+        closest = 1.0 if self._closest_field(side) == i else 0.0
+        out = [mc / nrm, vmc / VEL_REF, (ball_c - mc) / nrm, vball_c / VEL_REF,
+               (ag - mc) / nrm, (og - mc) / nrm, [closest]]
+        # K coéquipiers / adversaires les plus proches (canonique)
+        mates = sorted([j for j in range(self.n) if j != i],
+                       key=lambda j: np.linalg.norm(self.pos[side][j] - me))[:K_T]
+        opps = sorted(range(self.n),
+                      key=lambda j: np.linalg.norm(self.pos[1 - side][j] - me))[:K_O]
+        for j in mates:
+            out += [(self._canon(side, self.pos[side][j]) - mc) / nrm,
+                    self._canon_v(side, self.vel[side][j]) / VEL_REF]
+        for _ in range(K_T - len(mates)):
+            out += [np.zeros(2), np.zeros(2)]
+        for j in opps:
+            out += [(self._canon(side, self.pos[1 - side][j]) - mc) / nrm,
+                    self._canon_v(side, self.vel[1 - side][j]) / VEL_REF]
+        for _ in range(K_O - len(opps)):
+            out += [np.zeros(2), np.zeros(2)]
+        out += [(self._canon(side, self._anchor(side, i)) - mc) / nrm]
+        # vision élargie : distances aux 4 bords + distance balle + POSSESSION (mon équipe a le ballon ?)
+        poss = 1.0 if self.last_side == side else (-1.0 if self.last_side == 1 - side else 0.0)
+        out += [[mc[0] / L, (L - mc[0]) / L, mc[1] / W, (W - mc[1]) / W],
+                [float(np.linalg.norm(ball_c - mc)) / float(np.hypot(L, W)), poss]]
+        return np.concatenate([np.ravel(x) for x in out]).astype(np.float32)
+
+    def _obs_gk(self, side, i):
+        gk = self.pos[side][i]
+        ball_c = self._canon(side, self.ball)
+        vball_c = self._canon_v(side, self.vball)
+        gkc = self._canon(side, gk)
+        # adversaire le plus proche de mon but
+        og = self._own_goal(side)
+        opp = min(range(self.n), key=lambda j: np.linalg.norm(self.pos[1 - side][j] - og))
+        opc = self._canon(side, self.pos[1 - side][opp])
+        vopc = self._canon_v(side, self.vel[1 - side][opp])
+        nrm = np.array([L, W])
+        out = [[gkc[1] / W], (ball_c - gkc) / nrm, vball_c / VEL_REF,
+               (opc - gkc) / nrm, vopc / VEL_REF]
+        return np.concatenate([np.ravel(x) for x in out]).astype(np.float32)
+
+    # ------------------------------------------------------------- actions
+    def _script(self, name, side, i):
+        """Comportement scripté (warmup / figuration), renvoie une accél réelle 2D ou scalaire gk."""
+        if self.roles[i] == "gk":
+            return float(np.sign(self.ball[1] - self.pos[side][i][1]))   # suit le ballon en y
+        me = self.pos[side][i]
+        if name == "chase":                               # mode « bouchon » : TOUS au ballon (illustre le problème)
+            d = self.ball - me
+        elif i == self._closest_field(side):              # le plus proche fonce sur le ballon
+            d = self.ball - me
+        elif self.roles[i] == "def":                      # défenseur : se met côté but
+            target = self.ball + _unit(self._own_goal(side) - self.ball) * 0.18
+            d = target - me
+        else:                                             # les autres tiennent leur zone
+            d = self._anchor(side, i) - me
+        return _unit(d)
+
+    def _player_action(self, side, i, learned_action):
+        role = self.roles[i]
+        # joueur APPRIS : action en repère canonique (gk = 1D non miroir, champ = miroir x)
+        if (side, i) == (self.learn_side, self.learn_idx):
+            a = np.asarray(learned_action, float).reshape(-1)
+            return a[:1] if role == "gk" else self._to_abs(side, a)
+        pol = self.policies.get(role)
+        # scripté : _script renvoie déjà une accél ABSOLUE (pas de conversion)
+        if pol is None or isinstance(pol, str):
+            sc = self._script(pol, side, i)
+            return np.array([float(sc)]) if role == "gk" else np.asarray(sc, float)
+        # policy PPO figée : action canonique -> absolue
+        a, _ = pol.predict(self._obs(side, i), deterministic=True)
+        a = np.asarray(a, float).reshape(-1)
+        return a[:1] if role == "gk" else self._to_abs(side, a)
+
+    def _to_abs(self, side, a_canon):
+        a = np.asarray(a_canon, float).reshape(-1)
+        if a.shape[0] == 1:
+            return a
+        return np.array([a[0] if side == 0 else -a[0], a[1]])
+
+    # --------------------------------------------------------------- step
+    def step(self, action):
+        acts = {}
+        for s in (0, 1):
+            for i in range(self.n):
+                acts[(s, i)] = self._player_action(s, i, action)
+        for s in (0, 1):
+            for i in range(self.n):
+                if self.roles[i] == "gk":
+                    self._integrate_gk(s, i, float(acts[(s, i)][0]))
+                else:
+                    self._integrate_field(s, i, acts[(s, i)])
+        touched = False
+        for s in (0, 1):
+            for i in range(self.n):
+                if self.roles[i] != "gk":
+                    touched = self._kick(s, i) or touched
+        prev_ball = self.ball.copy()
+        self.ball = self.ball + self.vball * DT
+        self.vball *= B_FRICTION
+        for k, hi in ((1, W),):
+            if self.ball[k] < BR:
+                self.ball[k], self.vball[k] = BR, self.vball[k] * -0.7
+            elif self.ball[k] > hi - BR:
+                self.ball[k], self.vball[k] = hi - BR, self.vball[k] * -0.7
+        saved = self._keeper_saves(prev_ball)
+        in_mouth = (W / 2 - GOAL_H / 2) < self.ball[1] < (W / 2 + GOAL_H / 2)
+        s0_scores = s1_scores = False
+        if self.ball[0] > L - BR:
+            if in_mouth and saved != 0:
+                s0_scores = True
+            else:
+                self.ball[0], self.vball[0] = L - BR, self.vball[0] * -0.7
+        elif self.ball[0] < BR:
+            if in_mouth and saved != 1:
+                s1_scores = True
+            else:
+                self.ball[0], self.vball[0] = BR, self.vball[0] * -0.7
+        self.t += 1
+        truncated = self.t >= MAX_STEPS
+        reward, terminated = self._reward(touched, s0_scores, s1_scores)
+        info = {}
+        if s0_scores or s1_scores:
+            info["goal"] = 0 if s0_scores else 1
+        return self._obs(self.learn_side, self.learn_idx), float(reward), terminated, truncated, info
+
+    def _integrate_field(self, side, i, a_abs):
+        pmax, _, accel = self.fphys[side][i]
+        v = self.vel[side][i]
+        a = np.asarray(a_abs, float) * accel
+        sp = float(np.linalg.norm(v))
+        if self.inertia and sp > 1e-6:
+            vdir = v / sp
+            a_long = float(a @ vdir) * vdir
+            a = a_long + (a - a_long) * (LAT_MIN + (1 - LAT_MIN) * (1 - min(sp / pmax, 1.0)) ** LAT_POW)
+        v = v + a * DT
+        v *= P_FRICTION
+        sp = float(np.linalg.norm(v))
+        if sp > pmax:
+            v *= pmax / sp
+        self.vel[side][i] = v
+        p = self.pos[side][i] + v * DT
+        for k, hi in ((0, L), (1, W)):
+            if p[k] < PR:
+                p[k], self.vel[side][i][k] = PR, self.vel[side][i][k] * -0.3
+            elif p[k] > hi - PR:
+                p[k], self.vel[side][i][k] = hi - PR, self.vel[side][i][k] * -0.3
+        self.pos[side][i] = p
+
+    def _integrate_gk(self, side, i, a1):
+        vmax, _, accel, _ = self.gkphys[side]
+        v = self.vel[side][i]
+        v[1] += float(np.clip(a1, -1, 1)) * accel * DT
+        v[1] *= P_FRICTION
+        v[0] = 0.0
+        if abs(v[1]) > vmax:
+            v[1] = vmax * (1 if v[1] > 0 else -1)
+        gk = self.pos[side][i]
+        gk[0] = GK_X if side == 0 else L - GK_X
+        gk[1] += v[1] * DT
+        lo, hi = W / 2 - GK_SPAN, W / 2 + GK_SPAN
+        gk[1] = float(np.clip(gk[1], lo, hi))
+
+    def _kick(self, side, i):
+        _, kick, _ = self.fphys[side][i]
+        p, v = self.pos[side][i], self.vel[side][i]
+        d = self.ball - p
+        dist = float(np.linalg.norm(d))
+        if dist < PR + BR:
+            push = _unit(d) if dist > 1e-9 else np.array([1.0, 0.0])
+            sp = float(np.linalg.norm(v))
+            kdir = (v / sp) if sp > 0.15 else push
+            self.vball = kdir * kick + 0.25 * v
+            self.ball = p + push * (PR + BR + 1e-3)
+            self.last_side = side
+            return True
+        return False
+
+    def _keeper_saves(self, prev_ball):
+        for s in (0, 1):
+            gk_i = self.roles.index("gk")
+            _, reach, _, hold = self.gkphys[s]
+            toward = (self.vball[0] < 0) if s == 0 else (self.vball[0] > 0)
+            if not toward:
+                continue
+            if _seg_point_dist(prev_ball, self.ball, self.pos[s][gk_i]) < reach + BR:
+                inward = 1.0 if s == 0 else -1.0
+                self.ball = self.pos[s][gk_i] + np.array([inward * (reach + BR + 1e-3), 0.0])
+                speed = max(0.35, float(np.linalg.norm(self.vball)) * 0.6)
+                self.vball = np.array([inward * speed, float(self.rng.normal(0, 0.25))])
+                self.last_side = s
+                return s
+        return -1
+
+    # ------------------------------------------------------------- reward
+    def _reward(self, touched, s0_scores, s1_scores):
+        s, i = self.learn_side, self.learn_idx
+        scored = s0_scores if s == 0 else s1_scores
+        conceded = s1_scores if s == 0 else s0_scores
+        r, term = -TIME_PEN, False
+        if scored:
+            return GOAL_R, True
+        if conceded:
+            return -CONCEDE_BY_ROLE[self.roles[i]], True
+        if self.roles[i] == "gk":
+            gk_y = self.pos[s][i][1]
+            align = abs(gk_y - self.ball[1])            # écart latéral gardien ↔ ballon
+            prox = max(0.0, 1.0 - self._owndist(s) / 0.5)   # dangerosité (ballon proche de SON but)
+            r += GK_ALIGN * prox * (self.prev_align - align)   # se mettre dans l'axe du ballon
+            self.prev_align = align
+            if self._owndist(s) > 0.5:                  # ballon loin → revenir au centre
+                r -= GK_DRIFT * abs(gk_y - W / 2)
+            return r, term
+        gd = self._goaldist(s)
+        if self.roles[i] == "att":
+            r += SHAPE * (self.prev_gd - gd)            # pousser le ballon vers le but adverse
+        else:                                           # def : éloigner le ballon de son but
+            od = self._owndist(s)
+            r += SHAPE * (od - getattr(self, "_pod", od))
+            self._pod = od
+        self.prev_gd = gd
+        sb = self._selfball(s, i)
+        if i == self._closest_field(s):                 # le plus proche : aller au ballon
+            r += APPROACH * (self.prev_self - sb)
+            if sb < PR + BR + 0.05:
+                r += CONTROL
+        else:                                           # les autres : tenir la zone (anti-bouchon)
+            r -= ZONE_PEN * float(np.linalg.norm(self.pos[s][i] - self._anchor(s, i)))
+        self.prev_self = sb
+        if touched and self.last_side == s:
+            r += TOUCH
+        if self.last_side == s:                          # mon équipe a le ballon → jeu collectif
+            r += POSS_R
+        return r, term
+
+
+# ---------------------------------------------------------------- smoke
+def _smoke(formation):
+    env = TeamEnv(formation=formation, learn=("att", 0), seed=1)
+    for role in ("att", "def", "gk"):
+        env.set_policy(role, "script")
+    goals = [0, 0]
+    spreads, ballmove = [], 0.0
+    for ep in range(40):
+        env.reset(seed=ep)
+        prev = env.ball.copy()
+        for _ in range(MAX_STEPS):
+            a = env._script("script", 0, env.learn_idx)      # joueur appris aussi scripté (mesure propre)
+            _, _, term, trunc, info = env.step(a)
+            ballmove += float(np.linalg.norm(env.ball - prev)); prev = env.ball.copy()
+            # dispersion des joueurs de champ côté 0 (anti-bouchon)
+            fp = [env.pos[0][k] for k in range(env.n) if env.roles[k] != "gk"]
+            spreads.append(float(np.mean([np.linalg.norm(a - b)
+                                          for a in fp for b in fp])))
+            if "goal" in info:
+                goals[info["goal"]] += 1
+            if term or trunc:
+                break
+    print(f"[{formation}] 40 ép. scriptés — buts {goals}, "
+          f"dispersion champ moy {np.mean(spreads):.3f} (bouchon si ~0), "
+          f"ballon parcouru {ballmove:.0f}")
+
+
+if __name__ == "__main__":
+    for f in ("3v3", "5v5"):
+        _smoke(f)

@@ -4,8 +4,8 @@ Angle : HONNÊTE — apprendre à des IA à jouer en équipe, c'est compliqué.
 SEGMENTS = [(nom, texte), ...] ; lus par studio/tts.py.
 
 Génération :
-  COQUI_TOS_AGREED=1 ~/Projets/AI-Dream/.venv/bin/python \\
-      ~/Projets/tiktok-ia-playbook/studio/tts.py \\
+  COQUI_TOS_AGREED=1 ~/Projets/videos/AI-Dream/.venv/bin/python \\
+      ~/Projets/videos/tiktok-ia-playbook/studio/tts.py \\
       --config voiceover5v5.py --out runs_team/voice_5v5 --speaker "Damien Black" --force
 
 Style : phrases qui s'enchaînent, PAS de deux-points ni de points de suspension

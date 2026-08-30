@@ -17,8 +17,8 @@ finissent sur une voyelle / un son prononcé (match commence, rattrape, infranch
 fusée). cf [[reference_tiktok_playbook]] table « Mots pièges ».
 
 Génération :
-    COQUI_TOS_AGREED=1 ~/Projets/AI-Dream/.venv/bin/python \
-        ~/Projets/tiktok-ia-playbook/tts.py --config voiceover.py --out runs/voice_match --force
+    COQUI_TOS_AGREED=1 ~/Projets/videos/AI-Dream/.venv/bin/python \
+        ~/Projets/videos/tiktok-ia-playbook/tts.py --config voiceover.py --out runs/voice_match --force
 """
 
 SEGMENTS = [

@@ -1,0 +1,5 @@
+raw-tracking/
+__pycache__/
+*.mp4
+runs/
+runs_team/

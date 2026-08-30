@@ -8,8 +8,8 @@ la France gagne CE match (résultat global ~serré, assumé dans le CTA).
 L'intro (but côté France) est un cold-open visuel sans voix ; la voix démarre au hook.
 
 Génération :
-    COQUI_TOS_AGREED=1 ~/Projets/AI-Dream/.venv/bin/python \
-        ~/Projets/tiktok-ia-playbook/tts.py --config voiceover.py --out runs/voice
+    COQUI_TOS_AGREED=1 ~/Projets/videos/AI-Dream/.venv/bin/python \
+        ~/Projets/videos/tiktok-ia-playbook/tts.py --config voiceover.py --out runs/voice
 """
 
 SEGMENTS = [

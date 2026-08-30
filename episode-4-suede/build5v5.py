@@ -19,7 +19,7 @@ import numpy as np
 import pygame
 from stable_baselines3 import PPO
 
-_sys.path.insert(0, os.path.expanduser("~/Projets/tiktok-ia-playbook"))
+_sys.path.insert(0, os.path.expanduser("~/Projets/videos/tiktok-ia-playbook"))
 import studio  # noqa: F401
 from studio import music, overlays as O, scene
 from studio.montage import Montage
